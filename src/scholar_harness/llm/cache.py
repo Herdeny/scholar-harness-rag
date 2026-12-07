@@ -1,5 +1,6 @@
 """Process-safe, connection-per-operation SQLite response cache."""
 
+import fcntl
 import hashlib
 import json
 import sqlite3
@@ -16,12 +17,16 @@ class LLMDiskCache:
     def __init__(self, path: str | Path = ".llm_cache/responses.sqlite3"):
         self.path = Path(path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        with self._connect() as conn:
-            conn.execute("PRAGMA journal_mode=WAL")
-            conn.execute("""CREATE TABLE IF NOT EXISTS responses (
-                cache_key TEXT PRIMARY KEY, response TEXT NOT NULL,
-                usage TEXT NOT NULL, model TEXT NOT NULL, created_at TEXT NOT NULL
-            )""")
+        # 初始化切换 WAL 时 SQLite 可能立即报锁冲突；用文件锁串行化此步骤。
+        # 正常 get/put 仍使用独立连接，通过 WAL 并发读写。
+        with self.path.with_name(self.path.name + ".init.lock").open("a") as lock:
+            fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+            with self._connect() as conn:
+                conn.execute("PRAGMA journal_mode=WAL")
+                conn.execute("""CREATE TABLE IF NOT EXISTS responses (
+                    cache_key TEXT PRIMARY KEY, response TEXT NOT NULL,
+                    usage TEXT NOT NULL, model TEXT NOT NULL, created_at TEXT NOT NULL
+                )""")
 
     @contextmanager
     def _connect(self):
