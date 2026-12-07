@@ -9,3 +9,7 @@
   - Total cloud API spend across the entire project must stay strictly under **300 RMB**.
   - Run large-scale DeepSeek API batch evaluations **only during off-peak discount hours**, backed by local request caching, resume checkpoints, and hard spend limits. Use local GPU models (`BGE-M3` + `BGE-Reranker-v2-m3` + local vLLM) for daily development and smoke tests.
   - Never commit secrets, `.env` files, raw datasets, SQLite databases, or vector indexes to Git.
+- **Code Style — Readability & Minimal Complete Implementation (Mandatory)**:
+  - Write **simple, flat, easy-to-understand Python code** so the project owner can read every module top-to-bottom and master all implementation details.
+  - Keep implementations **minimal and complete**: satisfy `SPEC.md` core logic directly without over-engineering (no unnecessary `Protocol`/ABC layers, factory boilerplate, or deep indirection).
+  - Omit unnecessary defensive parameter type/range checks and redundant `try/except` blocks; only catch exceptions where core business logic explicitly requires it (e.g., SQLite error -> SQL self-healing diagnostic, or download mirror fallback).
