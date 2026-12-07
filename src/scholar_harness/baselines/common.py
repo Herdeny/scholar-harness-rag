@@ -1,4 +1,4 @@
-"""基线公用函数：统一受护栏保护的生成调用，并汇总为预测记录。"""
+"""基线公用函数：统一生成调用，并把 Token、费用与轨迹汇总为预测记录。"""
 
 import re
 from time import perf_counter
@@ -6,11 +6,10 @@ from time import perf_counter
 from scholar_harness.contracts import EvalPrediction
 
 
-def generate(client, messages, responses, trace, allow_peak):
+def generate(client, messages, responses, trace):
     """通过 UnifiedLLMClient 生成文本，同时保存消息、用量与缓存命中情况。"""
     start = perf_counter()
-    response = client.chat(messages, max_tokens=512, allow_peak=allow_peak, is_batch=True,
-                           allow_peak_batch=allow_peak)
+    response = client.chat(messages, max_tokens=512)
     responses.append(response)
     trace.append({"tool": "llm", "messages": messages, "answer": response.content,
                   "usage": response.usage.model_dump(), "cached": response.cached,

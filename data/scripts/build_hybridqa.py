@@ -1,9 +1,7 @@
-"""Build the official HybridQA dev subset and normalized WikiTables corpus.
+"""将官方 HybridQA 开发数据转为表格隔离的问答子集、SQLite 表和关联段落。
 
-The official development release has public answers and traced evidence. Its
-table-disjoint subsets serve as the local eval/dev splits; no test answers are
-invented. Raw GitHub files avoid downloading the full multi-GB table archive.
-"""
+官方开发版含公开答案与证据节点；本地 eval/dev 都从此版抽取，不编造测试答案。
+只下载选中表格及段落的 GitHub 文件，避免下载多 GB 的完整归档。"""
 from __future__ import annotations
 
 from collections import Counter
@@ -23,12 +21,14 @@ WIKI = "https://raw.githubusercontent.com/wenhuchen/WikiTables-WithLinks/master"
 
 
 def cell_parts(cell):
+    """兼容普通字符串与“文本、链接列表”单元格结构，统一返回二元组。"""
     if isinstance(cell, (tuple, list)):
         return str(cell[0]), list(cell[1]) if len(cell) > 1 else []
     return str(cell), []
 
 
 def column_names(headers: list) -> list[str]:
+    """把表头转为稳定 SQL 列名，同时避开主键及派生 _raw/_num 列名冲突。"""
     used = {"row_idx"}
     names = []
     for idx, header in enumerate(headers):
@@ -41,11 +41,13 @@ def column_names(headers: list) -> list[str]:
             name = f"{base}_{suffix}"
             suffix += 1
         names.append(name)
+        # 预留派生列名，防止后续原表头恰好与数值列或原文列撞名。
         used.update((name, name + "_num", name + "_raw"))
     return names
 
 
 def create_schema(db: sqlite3.Connection) -> None:
+    """创建表目录与逐单元格索引，保留表名、原文、数值和链接证据。"""
     db.executescript("""
     CREATE TABLE tables_meta(table_id TEXT PRIMARY KEY, sql_table_name TEXT UNIQUE,
       title TEXT, section_title TEXT, intro TEXT, headers_json TEXT, row_count INTEGER);
@@ -56,6 +58,9 @@ def create_schema(db: sqlite3.Connection) -> None:
 
 
 def insert_table(db: sqlite3.Connection, table_id: str, table: dict) -> str:
+    """创建每张维基表的实体表；同时保留推断类型值、原文和可解析数值三列。
+
+    非空单元格中至少 80% 可解析为数值才采用数值主列，原始文本始终保留供核查。"""
     headers, rows = table["header"], table["data"]
     names = column_names(headers)
     sql_name = "tbl_" + stable_id(table_id)
@@ -87,7 +92,9 @@ def insert_table(db: sqlite3.Connection, table_id: str, table: dict) -> str:
 
 
 def table_markdown(table: dict) -> str:
+    """将原表拍平成 Markdown，供 B1 把表格与段落一起做向量检索。"""
     def clean(cell):
+        """规范单元格空白并转义竖线，避免破坏 Markdown 表格列界。"""
         return normalize(cell_parts(cell)[0]).replace("|", "\\|")
     headers = [clean(h) for h in table["header"]]
     lines = ["| " + " | ".join(headers) + " |", "| " + " | ".join("---" for _ in headers) + " |"]
@@ -97,6 +104,7 @@ def table_markdown(table: dict) -> str:
 
 
 def reasoning_bucket(record):
+    """按答案来源节点类型与问题长短分层，兼顾跨源推理和题目长度。"""
     nodes = record.get("answer-node", [])
     source = "+".join(sorted({n[-1] for n in nodes})) or "unknown"
     length = "short" if len(record["question"].split()) < 20 else "long"
@@ -104,6 +112,7 @@ def reasoning_bucket(record):
 
 
 def build(raw_dir: Path, output_dir: Path, seed=42, eval_size=300, dev_size=50) -> dict:
+    """固定种子按表隔离抽题，下载原表/段落，构建 SQLite、证据映射与两种文档语料。"""
     raw, out = raw_dir / "hybridqa", output_dir / "hybridqa"
     out.mkdir(parents=True, exist_ok=True)
     source_path = download(f"{HYBRID}/released_data/dev.traced.json", raw / "dev.traced.json")
@@ -113,12 +122,13 @@ def build(raw_dir: Path, output_dir: Path, seed=42, eval_size=300, dev_size=50) 
     evaluation, dev = split_disjoint(records, eval_size, dev_size, seed,
                                      lambda r: r["table_id"], reasoning_bucket)
     chosen_ids = {r["table_id"] for r in evaluation + dev}
-    # Ten real distractor tables from the same source pool, never synthetic data.
+    # 从同一官方池再取十张真实干扰表，用种子摘要稳定选择，不构造假表。
     distractors = sorted({r["table_id"] for r in records} - chosen_ids,
                          key=lambda t: stable_id(f"{seed}:{t}"))[:10]
     table_ids = sorted(chosen_ids | set(distractors))
 
     def fetch(table_id):
+        """下载指定表的结构与关联维基段落包；已有文件直接命中本地缓存。"""
         encoded = quote(table_id, safe="")
         table = read_json(download(f"{WIKI}/tables_tok/{encoded}.json", raw / "tables_tok" / f"{table_id}.json"))
         passages = read_json(download(f"{WIKI}/request_tok/{encoded}.json", raw / "request_tok" / f"{table_id}.json"))
@@ -135,7 +145,7 @@ def build(raw_dir: Path, output_dir: Path, seed=42, eval_size=300, dev_size=50) 
         create_schema(db)
         for table_id, table, passages in bundles:
             insert_table(db, table_id, table)
-            # request_tok already contains all Wikipedia entity passages for this table.
+            # request_tok 已包含该表关联的维基实体段落，按原文入库并关联表 ID。
             for doc_id, text in sorted(passages.items()):
                 if not text or not normalize(text):
                     continue
@@ -150,6 +160,7 @@ def build(raw_dir: Path, output_dir: Path, seed=42, eval_size=300, dev_size=50) 
     flat = chunks + flat
 
     def convert(rows, split):
+        """把官方答案节点映射到真实段落块，保留原始标注与表 ID 供审计。"""
         result = []
         for record in rows:
             nodes = record.get("answer-node", [])
@@ -176,6 +187,7 @@ def build(raw_dir: Path, output_dir: Path, seed=42, eval_size=300, dev_size=50) 
 
 
 def main():
+    """解析通用目录与种子参数，运行构建并输出统计。"""
     args = parser(__doc__).parse_args()
     print(json.dumps(build(args.raw_dir, args.output_dir, args.seed), indent=2))
 

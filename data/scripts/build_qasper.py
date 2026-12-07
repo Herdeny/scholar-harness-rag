@@ -1,10 +1,7 @@
-"""Convert the official QASPER v0.3 release to paper-disjoint QA and Markdown.
+"""将 QASPER v0.3 转为论文隔离的问答子集、分章节 Markdown 和检索块。
 
-QASPER supplies structured paragraphs and figure/table captions, not table
-cell contents. We retain that distinction and never reconstruct missing cells.
-Questions with no source evidence remain available for QA scoring, with
-metadata.retrieval_eligible=false so retrieval scoring can exclude them.
-"""
+原数据提供段落与图表说明，不含表格单元格；此处保留该边界，不补造缺失表格。
+没有可匹配证据的问题仍参与问答评分，用 retrieval_eligible=false 排除检索评分。"""
 from __future__ import annotations
 
 from collections import Counter
@@ -22,6 +19,7 @@ QASPER_URLS = [
 
 
 def answer_category(answer: dict) -> str:
+    """按不可回答、布尔、抽取和自由生成的顺序确定单份标注的答案类型。"""
     if answer["unanswerable"]:
         return "unanswerable"
     if answer.get("yes_no") is not None:
@@ -30,14 +28,15 @@ def answer_category(answer: dict) -> str:
 
 
 def qa_records(papers: dict) -> list[dict]:
+    """按多数答案类型合并标注，保留该类的全部答案与证据，并记录类型分歧。"""
     records = []
     for paper_id, paper in sorted(papers.items()):
         for qa in paper["qas"]:
             annotations = [a["answer"] for a in qa["answers"]]
             counts = Counter(answer_category(a) for a in annotations)
             category = sorted(counts, key=lambda c: (-counts[c], c))[0]
-            # Resolve disagreeing annotations by majority category, keeping all answers
-            # and evidence within it. Preserve all original categories for auditing.
+            # 标注有分歧时按多数类型选取；保留该类型全部答案和证据。
+            # 原始类别计数也写入元数据，便于核查分歧。
             selected = [a for a in annotations if answer_category(a) == category]
             answers, evidence = [], []
             for answer in selected:
@@ -46,7 +45,7 @@ def qa_records(papers: dict) -> list[dict]:
                 elif category == "boolean":
                     answers.append("yes" if answer["yes_no"] else "no")
                 elif category == "extractive":
-                    # Multiple spans in one annotation form one multi-span answer.
+                    # 同一份标注的多个抽取跨度共同组成一个答案，不拆成互为替代的答案。
                     answers.append(", ".join(answer["extractive_spans"]))
                 else:
                     answers.append(answer["free_form_answer"])
@@ -60,10 +59,12 @@ def qa_records(papers: dict) -> list[dict]:
 
 
 def paper_chunks(paper_id: str, paper: dict) -> tuple[str, list[dict]]:
+    """完整保留选中论文的摘要、章节段落与图表说明，输出 Markdown 和有序块。"""
     title = paper["title"]
     markdown, chunks = ["# " + title], []
 
     def add(path, text, kind=None, **metadata):
+        """只写非空内容，并以当前块数生成连续的论文内顺序。"""
         if normalize(text):
             chunks.append(chunk(paper_id, title, path, text, len(chunks), kind, **metadata))
             markdown.append(text.strip())
@@ -83,17 +84,18 @@ def paper_chunks(paper_id: str, paper: dict) -> tuple[str, list[dict]]:
 
 
 def match_evidence(evidence: list[str], chunks: list[dict]) -> tuple[list[str], list[str]]:
+    """拆分多段证据，优先按章节约束后匹配规范化原文，返回匹配块及未匹配片段。"""
     matched, unmatched = set(), []
     for paragraph in evidence:
-        # An annotation can span several source paragraphs. Match each part
-        # exactly rather than treating the combined evidence as one chunk.
+        # 一份证据可能跨多个段落，先按空行拆开再逐段匹配，避免把合并证据误当一个块。
         for part in paragraph.removeprefix("FLOAT SELECTED:").split("\n\n"):
             first, _, body = part.strip().partition("\n")
             heading = normalize(first.replace(" ::: ", " > "))
+            # 证据可能包含章节标题；能识别时先限缩候选，减少相同文本跨节误配。
             section = [c for c in chunks if heading in (c["section_path"], c["section_path"].split(" > ")[-1])]
             candidates = section or chunks
             needle = normalize(body if section else part)
-            # Some annotations select a section heading rather than prose.
+            # 只选中章节标题的证据覆盖该节全部块。
             if section and not needle:
                 matched.update(c["chunk_id"] for c in section)
                 continue
@@ -112,10 +114,11 @@ def match_evidence(evidence: list[str], chunks: list[dict]) -> tuple[list[str], 
 
 
 def build(raw_dir: Path, output_dir: Path, seed=42, eval_size=180, dev_size=30) -> dict:
+    """读取官方带答案开发版，按论文隔离抽样，导出完整论文与对齐的金标准证据。"""
     raw, out = raw_dir / "qasper", output_dir / "qasper"
     archive = download(QASPER_URLS, raw / "qasper-train-dev-v0.3.tgz")
     with tarfile.open(archive) as source:
-        # The official dev release has answers. All retained papers are complete.
+        # 官方开发版公开答案；选中论文保留全文，而非只保留证据段落。
         papers = json.load(source.extractfile("qasper-dev-v0.3.json"))
     records = qa_records(papers)
     evaluation, dev = split_disjoint(records, eval_size, dev_size, seed,
@@ -131,6 +134,7 @@ def build(raw_dir: Path, output_dir: Path, seed=42, eval_size=180, dev_size=30) 
         by_paper[paper_id] = paper_records
 
     def convert(rows, split):
+        """把选中问题转为统一契约，区分不可回答与缺少可检索证据的情况。"""
         result = []
         for record in rows:
             ids, unmatched = match_evidence(record["evidence"], by_paper[record["paper_id"]])
@@ -163,6 +167,7 @@ def build(raw_dir: Path, output_dir: Path, seed=42, eval_size=180, dev_size=30) 
 
 
 def main():
+    """解析目录与种子参数，运行 QASPER 构建并打印统计。"""
     args = parser(__doc__).parse_args()
     print(json.dumps(build(args.raw_dir, args.output_dir, args.seed), indent=2))
 

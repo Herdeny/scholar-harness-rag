@@ -18,7 +18,7 @@ class B2PureTextToSQL:
     """默认严格单次 SQL；可显式开启一次报错重试，并分开记录成功率。"""
 
     def __init__(self, runner, client, *, table_scope="auto", candidate_tables=5,
-                 syntax_retry=False, allow_peak=False):
+                 syntax_retry=False):
         """注入只读执行器与统一客户端，配置候选表范围及是否允许一次修复。"""
         if table_scope not in {"auto", "oracle_table"}:
             raise ValueError("table_scope must be auto or oracle_table")
@@ -27,7 +27,6 @@ class B2PureTextToSQL:
         self.table_scope = table_scope
         self.candidate_tables = candidate_tables
         self.syntax_retry = syntax_retry
-        self.allow_peak = allow_peak
 
     def select_schemas(self, question, trace):
         """Scholar-Bench 使用全部表；HybridQA 使用词法候选表或显式 oracle 表。"""
@@ -74,7 +73,7 @@ class B2PureTextToSQL:
             "sample rows; you have no access to paper passages.")},
             {"role": "user", "content": json.dumps({"question": question.question,
                 "schemas": [s.model_dump() for s in schemas]}, ensure_ascii=False)}]
-        sql = generate(self.client, messages, responses, trace, self.allow_peak)
+        sql = generate(self.client, messages, responses, trace)
         sql = re.sub(r"^```(?:sql)?\s*|\s*```$", "", sql, flags=re.I).strip()
         result = self.execute_sql(sql)
         first_ok = result.ok
@@ -83,7 +82,7 @@ class B2PureTextToSQL:
             # 单次修复仅处理 SQL 执行错误，不能掩盖首次查询失败。
             messages.extend([{"role": "assistant", "content": sql}, {"role": "user", "content":
                 "Repair this SQL error once. Return SQL only. " + result.model_dump_json()}])
-            sql = generate(self.client, messages, responses, trace, self.allow_peak)
+            sql = generate(self.client, messages, responses, trace)
             sql = re.sub(r"^```(?:sql)?\s*|\s*```$", "", sql, flags=re.I).strip()
             result = self.execute_sql(sql)
             trace.append({"tool": "query_sql", "purpose": "retry", "result": result.model_dump()})
@@ -96,7 +95,7 @@ class B2PureTextToSQL:
                 "answer, output UNANSWERABLE. Do not use outside knowledge.")},
                 {"role": "user", "content": json.dumps({"question": question.question,
                     "rows": result.rows, "truncated": result.truncated}, ensure_ascii=False)}]
-            answer = generate(self.client, messages, responses, trace, self.allow_peak)
+            answer = generate(self.client, messages, responses, trace)
         return prediction(question, self.client, "b2", answer, start, responses, trace, sql=sql,
                           metadata={"sql_first_pass_ok": first_ok, "sql_exec_ok": result.ok,
                                     "sql_retry_enabled": self.syntax_retry, "table_scope": self.table_scope,

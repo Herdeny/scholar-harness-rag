@@ -3,8 +3,6 @@ config: configs/default.yaml
 providers: [local_vllm, deepseek_api, mock]
 default_provider: local_vllm
 cloud:
-  is_batch: true
-  allow_peak: false
   resume: true
   cache: true
 datasets:

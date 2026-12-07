@@ -121,8 +121,18 @@ def summarize(questions, predictions):
 
 def markdown_summary(summary):
     """把汇总字典转换为 Markdown 表格，None 显示为 N/A。"""
-    lines = ["| Metric | Value |", "| --- | ---: |"]
+    labels = {
+        "n": "题数", "exact_match": "完全匹配率（EM）", "token_f1": "Token F1",
+        "recall_at_5": "块召回率@5", "doc_recall_at_5": "文档召回率@5",
+        "retrieval_chunk_n": "块检索适用题数", "retrieval_doc_n": "文档检索适用题数",
+        "sql_exec_success_rate": "SQL 执行成功率", "sql_first_pass_success_rate": "SQL 首次执行成功率",
+        "sql_n": "SQL 适用题数", "abstention_f1": "拒答 F1", "abstention_accuracy": "拒答准确率",
+        "unanswerable_n": "不可回答题数", "latency_p50_s": "P50 延迟（秒）", "latency_p95_s": "P95 延迟（秒）",
+        "avg_prompt_tokens": "平均输入 Token", "avg_completion_tokens": "平均输出 Token",
+        "total_cost_rmb": "总费用（元）",
+    }
+    lines = ["| 指标 | 数值 |", "| --- | ---: |"]
     for key, value in summary.items():
         shown = "N/A" if value is None else f"{value:.6g}" if isinstance(value, float) else str(value)
-        lines.append(f"| {key} | {shown} |")
+        lines.append(f"| {labels.get(key, key)} | {shown} |")
     return "\n".join(lines) + "\n"
