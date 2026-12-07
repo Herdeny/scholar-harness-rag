@@ -26,7 +26,7 @@
 
 1. **预算硬约束**：
    - 整个项目周期云端 API 总支出严格控制在 **300 RMB 以内**。
-   - **DeepSeek API 大规模评测/跑批仅允许在夜间优惠谷时执行**：代码中必须内置 `Cost & Off-Peak Guard`（实时累计 Token 与预估人民币花费、单次运行预算上限熔断、本地磁盘请求结果缓存与断点续跑、非谷时跑批默认拦截并需显式 `--allow-peak` 才可放行小样本测试）。
+   - **费用可控与缓存续跑**：不编写代码级谷时/预算硬拦截护栏，改为每次执行云端大规模评测前由统筹者估算并向主人汇报预期人民币费用、确认后再执行；代码中保留本地磁盘请求结果缓存（`LLMDiskCache`）、Token 费用统计与断点续跑检查点。
 2. **算力与模型部署**：
    - **本地检索与精排服务（RTX 5070 12G 或可配置独立 GPU 设备/端点）**：
      - 稠密向量模型：`BAAI/bge-m3`
@@ -137,13 +137,13 @@ scholar-harness-rag/
 ├── pyproject.toml
 ├── .env.example
 ├── configs/
-│   ├── default.yaml          # 模型端点、检索阈值、步数预算与谷时护栏配置
+│   ├── default.yaml          # 模型端点、检索阈值、步数预算与费率配置
 │   └── eval_matrix.yaml      # B1~B5 及消融实验配置
 ├── data/
 │   ├── scripts/              # HybridQA / QASPER 抽样转换、arXiv HTML->MD 与 SQLite 建库脚本
 │   └── processed/            # 本地处理后的索引、SQLite 数据库与评测集（大文件入 .gitignore）
 ├── src/scholar_harness/
-│   ├── llm/                  # OpenAI-compatible 统一客户端、谷时与预算护栏、缓存器
+│   ├── llm/                  # OpenAI-compatible 统一客户端、费率统计、磁盘缓存器
 │   ├── retrieval/            # BM25/FTS5、BGE-M3 向量库、RRF 融合、Cross-Encoder Reranker、CRAG 过滤
 │   ├── db/                   # SQLite 只读执行器（mode=ro）、Schema 摘要与错误诊断
 │   ├── tools/                # search_docs, grep_docs, read_doc_window, query_sql 原子封装
@@ -164,7 +164,7 @@ scholar-harness-rag/
 ## 8. 分阶段里程碑与验收标准（14~18 天周期）
 
 ### Milestone 1（Day 1~4）：底座搭建、数据入库、本地检索服务与 B1/B2 基线
-- 完成仓库初始化、环境依赖、统一 LLM Client 及**谷时/预算护栏与请求缓存**（带单测）。
+- 完成仓库初始化、环境依赖、统一 LLM Client、费率统计及**本地磁盘请求缓存**（带单测）。
 - 跑通 `HybridQA`、`QASPER` 固定种子评测子集构建脚本，以及 30~50 篇 arXiv HTML/LaTeX → 结构化 Markdown + SQLite 实验基准库入库脚本。
 - 联调本地 `BGE-M3` + `BM25` + `RRF` + `BGE-Reranker-v2-m3` 混合检索链路。
 - 实现并在开发小样本上跑通 `B1 (Naive Vector RAG)` 与 `B2 (Pure Text-to-SQL)`，产出首份基线耗时与分数表。
