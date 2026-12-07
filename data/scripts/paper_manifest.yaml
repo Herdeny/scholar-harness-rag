@@ -1,0 +1,154 @@
+# Public arXiv corpus. Bibliographic metadata is read from each downloaded paper.
+# No metric values are hand-entered: all scores retain a source table/cell pointer.
+papers:
+  - {arxiv_id: '2005.11401', title: 'Retrieval-Augmented Generation for Knowledge-Intensive NLP Tasks'}
+  - {arxiv_id: '2007.01282', title: 'Leveraging Passage Retrieval with Generative Models for Open Domain Question Answering'}
+  - {arxiv_id: '2004.04906', title: 'Dense Passage Retrieval for Open-Domain Question Answering'}
+  - {arxiv_id: '2002.08909', title: 'REALM: Retrieval-Augmented Language Model Pre-Training'}
+  - {arxiv_id: '2210.03629', title: 'ReAct: Synergizing Reasoning and Acting in Language Models'}
+  - {arxiv_id: '2302.04761', title: 'Toolformer: Language Models Can Teach Themselves to Use Tools'}
+  - {arxiv_id: '2303.11366', title: 'Reflexion: Language Agents with Verbal Reinforcement Learning'}
+  - {arxiv_id: '2304.03442', title: 'Generative Agents: Interactive Simulacra of Human Behavior'}
+  - {arxiv_id: '2305.16291', title: 'Voyager: An Open-Ended Embodied Agent with Large Language Models'}
+  - {arxiv_id: '2305.15334', title: 'Gorilla: Large Language Model Connected with Massive APIs'}
+  - {arxiv_id: '2307.03172', title: 'Lost in the Middle: How Language Models Use Long Contexts'}
+  - {arxiv_id: '2310.11511', title: 'Self-RAG: Learning to Retrieve, Generate, and Critique through Self-Reflection'}
+  - {arxiv_id: '2310.06770', title: 'SWE-bench: Can Language Models Resolve Real-World GitHub Issues?'}
+  - {arxiv_id: '2401.15884', title: 'Corrective Retrieval Augmented Generation'}
+  - {arxiv_id: '2402.03216', title: 'BGE M3-Embedding: Multi-Lingual, Multi-Functionality, Multi-Granularity Text Embeddings Through Self-Knowledge Distillation'}
+  - {arxiv_id: '2401.18059', title: 'RAPTOR: Recursive Abstractive Processing for Tree-Organized Retrieval'}
+  - {arxiv_id: '2404.16130', title: 'From Local to Global: A Graph RAG Approach to Query-Focused Summarization'}
+  - {arxiv_id: '2308.03688', title: 'AgentBench: Evaluating LLMs as Agents'}
+  - {arxiv_id: '2307.13854', title: 'WebArena: A Realistic Web Environment for Building Autonomous Agents'}
+  - {arxiv_id: '2404.07972', title: 'OSWorld: Benchmarking Multimodal Agents for Open-Ended Tasks in Real Computer Environments'}
+  - {arxiv_id: '2307.16789', title: 'ToolLLM: Facilitating Large Language Models to Master 16000+ Real-world APIs'}
+  - {arxiv_id: '2308.00352', title: 'MetaGPT: Meta Programming for A Multi-Agent Collaborative Framework'}
+  - {arxiv_id: '2308.08155', title: 'AutoGen: Enabling Next-Gen LLM Applications via Multi-Agent Conversation'}
+  - {arxiv_id: '2310.03714', title: 'DSPy: Compiling Declarative Language Model Calls into Self-Improving Pipelines'}
+  - {arxiv_id: '2403.14403', title: 'Adaptive-RAG: Learning to Adapt Retrieval-Augmented Large Language Models through Question Complexity'}
+  - {arxiv_id: '2406.15319', title: 'LongRAG: Enhancing Retrieval-Augmented Generation with Long-context LLMs'}
+  - {arxiv_id: '2405.14831', title: 'HippoRAG: Neurobiologically Inspired Long-Term Memory for Large Language Models'}
+  - {arxiv_id: '2208.03299', title: 'Atlas: Few-shot Learning with Retrieval Augmented Language Models'}
+  - {arxiv_id: '2112.04426', title: 'Improving Language Models by Retrieving from Trillions of Tokens'}
+  - {arxiv_id: '2201.11903', title: 'Chain-of-Thought Prompting Elicits Reasoning in Large Language Models'}
+  - {arxiv_id: '2305.10601', title: 'Tree of Thoughts: Deliberate Problem Solving with Large Language Models'}
+  - {arxiv_id: '2212.10496', title: 'Precise Zero-Shot Dense Retrieval without Relevance Labels'}
+  - {arxiv_id: '2305.06983', title: 'Active Retrieval Augmented Generation'}
+  - {arxiv_id: '2312.10997', title: 'Retrieval-Augmented Generation for Large Language Models: A Survey'}
+  - {arxiv_id: '2004.12832', title: 'ColBERT: Efficient and Effective Passage Search via Contextualized Late Interaction over BERT'}
+  - {arxiv_id: '2112.09118', title: 'Unsupervised Dense Information Retrieval with Contrastive Learning'}
+  - {arxiv_id: '2303.18223', title: 'A Survey of Large Language Models'}
+  - {arxiv_id: '2309.07864', title: 'Cognitive Architectures for Language Agents'}
+  - {arxiv_id: '2403.08281', title: 'Chatbot Arena: An Open Platform for Evaluating LLMs by Human Preference'}
+  - {arxiv_id: '2210.03350', title: 'Self-Instruct: Aligning Language Models with Self-Generated Instructions'}
+
+# Reviewed column meanings from the actual HTML headers/captions and paper
+# evaluation sections. These are extraction rules, never hand-entered scores.
+# Columns: [zero-based index, dataset, metric, expected header token, split].
+# Units are the original 0–100 scale; settings stay separate in source notes.
+metric_tables:
+  '2005.11401':
+    S4.T2.fig1:
+      header_rows: 1
+      model_columns: [1]
+      columns:
+        - [2, Natural Questions, EM, NQ, test]
+        - [3, TriviaQA, EM, TQA, open_domain_test]
+        - [4, TriviaQA, EM, TQA, wiki_test]
+        - [5, WebQuestions, EM, WQ, test]
+        - [6, CuratedTREC, EM, CT, test]
+  '2007.01282':
+    S3.T1:
+      header_rows: 2
+      model_columns: [0]
+      columns:
+        - [1, Natural Questions, EM, NQ, test]
+        - [2, TriviaQA, EM, TriviaQA, open_domain_test]
+        - [3, TriviaQA, EM, TriviaQA, hidden_test]
+        - [4, SQuAD Open, EM, SQuAD, test]
+        - [5, SQuAD Open, F1, SQuAD, test]
+  '2310.11511':
+    S5.T2:
+      header_rows: 3
+      model_columns: [0]
+      columns:
+        - [1, PopQA, accuracy, PopQA, test]
+        - [2, TriviaQA, accuracy, TQA, test]
+        - [3, PubHealth, accuracy, Pub, test]
+        - [4, ARC-Challenge, accuracy, ARC, test]
+        - [5, Biography, FactScore, Bio, evaluation]
+        - [6, ASQA, str_em, ASQA, evaluation]
+        - [7, ASQA, ROUGE, ASQA, evaluation]
+        - [8, ASQA, MAUVE, ASQA, evaluation]
+        - [9, ASQA, citation_precision, ASQA, evaluation]
+        - [10, ASQA, citation_recall, ASQA, evaluation]
+  '2401.15884':
+    S5.T1:
+      header_rows: 2
+      model_columns: [0]
+      columns:
+        - [1, PopQA, accuracy, PopQA, test]
+        - [2, Biography, FactScore, Bio, evaluation]
+        - [3, PubHealth, accuracy, Pub, test]
+        - [4, ARC-Challenge, accuracy, ARC, test]
+  '2401.18059':
+    S4.T1:
+      header_rows: 1
+      model_columns: [0]
+      columns:
+        - [1, NarrativeQA, ROUGE, ROUGE, evaluation]
+        - [2, NarrativeQA, BLEU-1, BLEU-1, evaluation]
+        - [3, NarrativeQA, BLEU-4, BLEU-4, evaluation]
+        - [4, NarrativeQA, METEOR, METEOR, evaluation]
+    S4.T2:
+      header_rows: 1
+      model_columns: [0]
+      columns:
+        - [1, QuALITY, accuracy, QuALITY, evaluation]
+        - [2, QASPER, F1, QASPER, evaluation]
+    S4.T3:
+      header_rows: 1
+      model_columns: [0]
+      column_model: true
+      columns:
+        - [1, QASPER, F1, GPT-3, evaluation]
+        - [2, QASPER, F1, GPT-4, evaluation]
+        - [3, QASPER, F1, UnifiedQA, evaluation]
+  '2405.14831':
+    S4.T2:
+      header_rows: 2
+      model_columns: [0]
+      columns:
+        - [1, MuSiQue, Recall@2, MuSiQue, dev_1000]
+        - [2, MuSiQue, Recall@5, MuSiQue, dev_1000]
+        - [3, 2WikiMultiHopQA, Recall@2, 2Wiki, dev_1000]
+        - [4, 2WikiMultiHopQA, Recall@5, 2Wiki, dev_1000]
+        - [5, HotpotQA, Recall@2, HotpotQA, dev_1000]
+        - [6, HotpotQA, Recall@5, HotpotQA, dev_1000]
+    S4.T3:
+      header_rows: 2
+      model_columns: [0]
+      columns:
+        - [1, MuSiQue, Recall@2, MuSiQue, dev_1000]
+        - [2, MuSiQue, Recall@5, MuSiQue, dev_1000]
+        - [3, 2WikiMultiHopQA, Recall@2, 2Wiki, dev_1000]
+        - [4, 2WikiMultiHopQA, Recall@5, 2Wiki, dev_1000]
+        - [5, HotpotQA, Recall@2, HotpotQA, dev_1000]
+        - [6, HotpotQA, Recall@5, HotpotQA, dev_1000]
+    S4.T4:
+      header_rows: 2
+      model_columns: [0]
+      columns:
+        - [1, MuSiQue, EM, MuSiQue, dev_1000]
+        - [2, MuSiQue, F1, MuSiQue, dev_1000]
+        - [3, 2WikiMultiHopQA, EM, 2Wiki, dev_1000]
+        - [4, 2WikiMultiHopQA, F1, 2Wiki, dev_1000]
+        - [5, HotpotQA, EM, HotpotQA, dev_1000]
+        - [6, HotpotQA, F1, HotpotQA, dev_1000]
+  '2210.03629':
+    S3.T1.fig1:
+      header_rows: 2
+      model_columns: [0]
+      columns:
+        - [1, HotpotQA, EM, HotpotQA, dev]
+        - [2, FEVER, accuracy, Fever, dev]
