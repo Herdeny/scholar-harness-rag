@@ -1,0 +1,11 @@
+# Scholar-Harness-RAG Project Rules
+
+- `SPEC.md` is the authoritative engineering specification and milestone acceptance checklist for this repository. Read it before planning or modifying code.
+- **Orchestration & Models**:
+  - **Coordinator**: Antigravity (`gemini-4-carbon`, effort `high`). Owns architecture, milestone breakdown, task specs, code review, and benchmark verification.
+  - **Subagents (Workers)**: Dispatch coding, data scripts, tests, and UI work through Orca Orchestration (`orca orchestration worker-start`) with `--agent codex --model gpt-6.1-sol --effort high`.
+  - Never use shell heredocs (`<<` or `<<<`); write multiline specs/messages to files and pass `--spec-file`, `--body-file`, or `git commit -F`.
+- **Budget & Security Guardrails**:
+  - Total cloud API spend across the entire project must stay strictly under **300 RMB**.
+  - Run large-scale DeepSeek API batch evaluations **only during off-peak discount hours**, backed by local request caching, resume checkpoints, and hard spend limits. Use local GPU models (`BGE-M3` + `BGE-Reranker-v2-m3` + local vLLM) for daily development and smoke tests.
+  - Never commit secrets, `.env` files, raw datasets, SQLite databases, or vector indexes to Git.

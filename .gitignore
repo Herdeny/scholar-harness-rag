@@ -1,0 +1,33 @@
+# Environment & secrets
+.env
+.env.*
+!.env.example
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+*.egg-info/
+dist/
+build/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Data, indexes, caches & runtime traces
+data/raw/
+data/processed/
+*.sqlite
+*.sqlite3
+*.db
+*.faiss
+*.index
+traces/
+logs/
+cache/
+.llm_cache/
+
+# OS / Editor
+.DS_Store
