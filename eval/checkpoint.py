@@ -31,6 +31,12 @@ def load_predictions(path):
     return predictions
 
 
+def prediction_trace(prediction):
+    """优先保存完整 TurnTrace；旧 B1/B2 检查点仍可按原始步骤恢复。"""
+    return prediction.metadata.get("turn_trace") or {
+        "qid": prediction.qid, "steps": prediction.metadata.get("trace", [])}
+
+
 def prepare_run(output_dir, manifest):
     """检查运行参数一致性，恢复预测与一题一条的已提交轨迹。"""
     output_dir = Path(output_dir)
@@ -49,5 +55,5 @@ def prepare_run(output_dir, manifest):
     # 预测内也保存轨迹，因此可重建轨迹文件，清除崩溃留下的孤立或半条轨迹。
     with (output_dir / "traces.jsonl").open("w", encoding="utf-8") as handle:
         for p in predictions:
-            append_jsonl(handle, {"qid": p.qid, "steps": p.metadata.get("trace", [])})
+            append_jsonl(handle, prediction_trace(p))
     return predictions

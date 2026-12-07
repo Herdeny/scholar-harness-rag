@@ -80,3 +80,20 @@ def test_summary_max_gold_and_metric_denominators():
     empty = summarize([], [])
     assert empty["exact_match"] is None and empty["total_cost_rmb"] == 0
     assert "N/A" in markdown_summary(empty)
+
+
+def test_sql_heal_counts_are_weighted_by_errors_and_tool_steps_include_all_questions():
+    """三次错误只有两次修复，不能用两个题内比例的均值代替总事件比例。"""
+    questions = [EvalQuestion(qid=str(i), dataset="scholar_bench", split="dev",
+                             question="?", gold_answers=["ok"]) for i in range(3)]
+    predictions = [EvalPrediction(qid=str(i), answer="ok", baseline="b4", metadata=metadata)
+                   for i, metadata in enumerate([
+                       {"sql_error_count": 2, "sql_self_heal_count": 1, "tool_steps": 6},
+                       {"sql_error_count": 1, "sql_self_heal_count": 1, "tool_steps": 4},
+                       {"tool_steps": 2}])]
+    summary = summarize(questions, predictions)
+    assert summary["sql_error_count"] == 3 and summary["sql_self_heal_count"] == 2
+    assert summary["sql_self_heal_rate"] == pytest.approx(2 / 3)
+    assert summary["avg_tool_steps"] == 4
+    assert summarize([questions[2]], [predictions[2]])["sql_self_heal_rate"] is None
+    assert summarize([], [])["avg_tool_steps"] is None

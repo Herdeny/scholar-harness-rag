@@ -29,7 +29,11 @@ class AgentState(BaseModel):
             self.query_history.append(query)
         facts = list(result.get("verified_facts", []))
         for hit in result.get("hits", result.get("chunks", result.get("matches", []))):
-            source = hit.get("source_id") or f"doc:{hit['paper_id']}#{hit['chunk_id']}"
+            # 真实工具箱使用完整 chunk_id；兼容测试或外部工具的局部块 ID。
+            source = hit.get("source_id") or hit.get("citation", "").strip("[]")
+            if not source:
+                chunk_id = hit["chunk_id"]
+                source = f"doc:{chunk_id}" if "#" in chunk_id else f"doc:{hit['paper_id']}#{chunk_id}"
             text = hit.get("text", hit.get("snippet", ""))
             facts.append({"source_id": source, "claim": text[:320], "snippet": text[:480]})
         if name == "query_sql" and result.get("ok") and result.get("rows"):

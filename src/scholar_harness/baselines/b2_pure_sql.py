@@ -100,4 +100,7 @@ class B2PureTextToSQL:
                           metadata={"sql_first_pass_ok": first_ok, "sql_exec_ok": result.ok,
                                     "sql_retry_enabled": self.syntax_retry, "table_scope": self.table_scope,
                                     "selected_tables": [s.table_name for s in schemas],
+                                    "sql_error_count": sum(t.get("result", {}).get("error_type") == "sql_error"
+                                        for t in trace if isinstance(t.get("result"), dict)),
+                                    "sql_self_heal_count": int(not first_ok and result.ok and self.syntax_retry),
                                     "tool_steps": sum(t["tool"] != "llm" for t in trace)})

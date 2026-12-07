@@ -106,11 +106,17 @@ def summarize(questions, predictions):
         gold_flags.append(q.is_unanswerable)
         predicted_flags.append(p.is_unanswerable or normalize_answer(p.answer) == "unanswerable")
     rows = [p for _, p in pairs]
+    # 按错误事件加权，而非先求每题比例再平均；没有错误时自愈率不适用。
+    sql_errors = sum(p.metadata.get("sql_error_count", 0) for p in rows)
+    sql_healed = sum(p.metadata.get("sql_self_heal_count", 0) for p in rows)
     return {"n": len(rows), "exact_match": mean(em), "token_f1": mean(f1),
             "recall_at_5": mean(chunk_recall), "doc_recall_at_5": mean(doc_recall),
             "retrieval_chunk_n": len(chunk_recall), "retrieval_doc_n": len(doc_recall),
             "sql_exec_success_rate": mean(sql), "sql_first_pass_success_rate": mean(first_sql),
             "sql_n": len(sql), **abstention_scores(gold_flags, predicted_flags),
+            "sql_error_count": sql_errors, "sql_self_heal_count": sql_healed,
+            "sql_self_heal_rate": sql_healed / sql_errors if sql_errors else None,
+            "avg_tool_steps": mean([p.metadata.get("tool_steps", 0) for p in rows]),
             "unanswerable_n": sum(gold_flags),
             "latency_p50_s": percentile([p.latency_ms / 1000 for p in rows], 50),
             "latency_p95_s": percentile([p.latency_ms / 1000 for p in rows], 95),
@@ -127,6 +133,8 @@ def markdown_summary(summary):
         "retrieval_chunk_n": "块检索适用题数", "retrieval_doc_n": "文档检索适用题数",
         "sql_exec_success_rate": "SQL 执行成功率", "sql_first_pass_success_rate": "SQL 首次执行成功率",
         "sql_n": "SQL 适用题数", "abstention_f1": "拒答 F1", "abstention_accuracy": "拒答准确率",
+        "sql_error_count": "SQL 错误次数", "sql_self_heal_count": "SQL 自愈次数",
+        "sql_self_heal_rate": "SQL 自愈率", "avg_tool_steps": "平均工具步数",
         "unanswerable_n": "不可回答题数", "latency_p50_s": "P50 延迟（秒）", "latency_p95_s": "P95 延迟（秒）",
         "avg_prompt_tokens": "平均输入 Token", "avg_completion_tokens": "平均输出 Token",
         "total_cost_rmb": "总费用（元）",

@@ -70,6 +70,19 @@ class FakeToolbox:
                 "filtered_out": [{"paper_id": "p2", "chunk_id": "c9", "rerank_score": 0.01}]}
 
 
+@pytest.mark.parametrize("extra,chunk_id,expected", [
+    ({"source_id": "doc:explicit", "citation": "[doc:other]"}, "p1#c1", "doc:explicit"),
+    ({"citation": "[doc:p1#c1]"}, "p1#c1", "doc:p1#c1"),
+    ({}, "p1#c1", "doc:p1#c1"), ({}, "c1", "doc:p1#c1"),
+])
+def test_document_source_ids_preserve_real_toolbox_citations(extra, chunk_id, expected):
+    """来源优先级兼容显式 ID、真实工具引用以及局部块号，不重复论文前缀。"""
+    state = AgentState(question="来源对齐")
+    state.observe("search_docs", {"query": "方法"}, {"hits": [
+        {"paper_id": "p1", "chunk_id": chunk_id, "text": "方法", **extra}]})
+    assert state.verified_facts[0].source_id == expected
+
+
 def test_cross_source_native_and_json_fallback_with_eval_contract(tmp_path):
     llm = client(tmp_path, [response(calls=[call("query_sql", {"sql": "SELECT score FROM metrics"})]),
         response('```json\n{"tool":"search_docs","arguments":{"query":"memory"}}\n```'),
@@ -81,7 +94,7 @@ def test_cross_source_native_and_json_fallback_with_eval_contract(tmp_path):
     assert [name for name, _ in box.calls] == ["query_sql", "search_docs"]
     assert prediction.qid == "q1" and prediction.baseline == "b4"
     assert prediction.citations == ["[sql:q1]", "[doc:p1#c1]"]
-    assert prediction.retrieved_doc_ids == ["p1"] and prediction.retrieved_chunk_ids == ["c1"]
+    assert prediction.retrieved_doc_ids == ["p1"] and prediction.retrieved_chunk_ids == ["p1#c1"]
     assert trace.tool_steps == 2 and trace.prompt_tokens == 300 and trace.completion_tokens == 60
     assert prediction.cost_rmb == trace.cost_rmb == 0.0
     assert prediction.sql == "SELECT score FROM metrics" and prediction.metadata["sql_exec_ok"]

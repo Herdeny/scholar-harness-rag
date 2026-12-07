@@ -4,21 +4,26 @@
 """
 
 import argparse
-from datetime import datetime, timezone
 import hashlib
 import json
+from datetime import UTC, datetime
 from pathlib import Path
 
-from eval.checkpoint import append_jsonl, prepare_run
+from eval.checkpoint import append_jsonl, prediction_trace, prepare_run
 from eval.metrics import markdown_summary, summarize
 from eval.offline_mock import mock_response
-from scholar_harness.baselines import B1NaiveVectorRAG, B2PureTextToSQL
+from scholar_harness.baselines import (
+    B1NaiveVectorRAG,
+    B2PureTextToSQL,
+    B3FixedPipelineRAG,
+    B4DynamicHarnessRAG,
+)
 from scholar_harness.config import load_config
 from scholar_harness.contracts import EvalQuestion
 from scholar_harness.db import ReadOnlySQLiteRunner
+from scholar_harness.harness.trace import TurnTrace
 from scholar_harness.llm import UnifiedLLMClient
-from scholar_harness.retrieval import BGEM3Encoder
-
+from scholar_harness.retrieval import BGEM3Encoder, BGEReranker
 
 DEV_SPLITS = {"hybridqa": "dev_tune", "qasper": "dev_30", "scholar_bench": "dev_smoke_20"}
 
@@ -27,6 +32,25 @@ def default_data_dir():
     """优先使用工作区处理数据，否则使用本机已有的数据目录。"""
     local = Path("data/processed")
     return local if local.exists() else Path("/home/wzh/scholar-harness-rag/data/processed")
+
+
+def attach_turn_trace(question, result):
+    """把固定基线阶段适配到 Turn/Step 契约，保留原始阶段返回供回放。"""
+    if "turn_trace" in result.metadata:
+        return
+    trace = TurnTrace(qid=result.qid, question=question.question,
+        route="fixed_pipeline" if result.baseline == "b3" else result.baseline,
+        answer=result.answer, citations=result.citations,
+        tool_steps=result.metadata.get("tool_steps", 0), total_latency_ms=result.latency_ms,
+        prompt_tokens=result.prompt_tokens, completion_tokens=result.completion_tokens,
+        cost_rmb=result.cost_rmb, sql_error_count=result.metadata.get("sql_error_count", 0),
+        sql_self_heal_count=result.metadata.get("sql_self_heal_count", 0))
+    for item in result.metadata.get("trace", []):
+        trace.add_step("llm" if item.get("tool") == "llm" else "tool",
+            tool_name=item.get("tool"), stage=item.get("stage"),
+            arguments=item.get("arguments", {}), result_summary=item,
+            latency_ms=item.get("latency_ms", 0))
+    result.metadata["turn_trace"] = trace.model_dump(mode="json")
 
 
 def run_evaluation(questions, system, output_dir, *, manifest):
@@ -43,8 +67,9 @@ def run_evaluation(questions, system, output_dir, *, manifest):
             if question.qid in done:
                 continue
             result = system.predict(question)
+            attach_turn_trace(question, result)
             # 先写轨迹再提交预测；中途退出时可从预测内的轨迹副本恢复。
-            append_jsonl(trace_file, {"qid": result.qid, "steps": result.metadata.get("trace", [])})
+            append_jsonl(trace_file, prediction_trace(result))
             append_jsonl(pred_file, result.model_dump())
             predictions.append(result)
             done.add(result.qid)
@@ -56,9 +81,9 @@ def run_evaluation(questions, system, output_dir, *, manifest):
 
 
 def parse_args(argv=None):
-    """解析 B1/B2、开发集切分、模型后端和输出目录参数。"""
+    """解析 B1 到 B4、开发集切分、模型后端和输出目录参数。"""
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--system", choices=["b1", "b2"], required=True)
+    parser.add_argument("--system", choices=["b1", "b2", "b3", "b4"], required=True)
     parser.add_argument("--dataset", choices=list(DEV_SPLITS), required=True)
     parser.add_argument("--split", help="JSONL filename stem; defaults to the dataset dev split")
     parser.add_argument("--limit", type=int)
@@ -71,7 +96,7 @@ def parse_args(argv=None):
     return parser.parse_args(argv)
 
 
-def main(argv=None, *, encoder=None):
+def main(argv=None, *, encoder=None, reranker=None):
     """创建带磁盘缓存及费用统计的基线，并用数据哈希约束续跑配置。"""
     args = parse_args(argv)
     if args.limit is not None and args.limit < 1:
@@ -84,27 +109,43 @@ def main(argv=None, *, encoder=None):
     questions = [EvalQuestion.model_validate_json(line) for line in source.read_text(encoding="utf-8").splitlines() if line.strip()]
     questions = questions[:args.limit]
     config = load_config(args.config)
+    # B3/B4 mock 需要理解固定阶段和工具协议，仍只读取模型可见的输入。
+    from eval.m2_mock import m2_response
+    handler = m2_response if args.system in {"b3", "b4"} else mock_response
     client = UnifiedLLMClient(args.provider, config=config,
-                              mock_handler=mock_response if args.provider == "mock" else None)
-    run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+                              mock_handler=handler if args.provider == "mock" else None)
+    run_id = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
     output = args.output_dir or Path("eval/runs") / f"{run_id}_{args.system}_{args.dataset}"
     if args.system == "b1":
         encoder = encoder or BGEM3Encoder(config.retrieval.embedding_model, device=config.retrieval.embedding_device)
         system = B1NaiveVectorRAG.from_data(directory, client, encoder=encoder)
         corpus = directory / "flattened_chunks.jsonl"
-    else:
+    elif args.system == "b2":
         corpus = directory / f"{args.dataset}.sqlite"
         runner = ReadOnlySQLiteRunner(corpus, max_rows=config.harness.sql_max_rows,
                                       timeout_sec=config.harness.sql_timeout_sec)
         system = B2PureTextToSQL(runner, client, table_scope=args.table_scope,
                                  syntax_retry=args.syntax_retry)
+    else:
+        encoder = encoder or BGEM3Encoder(config.retrieval.embedding_model,
+            device=config.retrieval.embedding_device)
+        reranker = reranker or BGEReranker(config.retrieval.rerank_model,
+            device=config.retrieval.rerank_device)
+        baseline = B3FixedPipelineRAG if args.system == "b3" else B4DynamicHarnessRAG
+        system = baseline.from_data(directory, client, encoder=encoder, reranker=reranker)
+        corpus = directory / ("flattened_chunks.jsonl" if args.system == "b3" else "chunks.jsonl")
     manifest = {"system": args.system, "dataset": args.dataset, "split": split,
                 "provider": client.provider, "model": client.model,
                 "source_sha256": hashlib.sha256(source.read_bytes()).hexdigest(),
                 "corpus_sha256": hashlib.sha256(corpus.read_bytes()).hexdigest(),
                 "table_scope": args.table_scope, "syntax_retry": args.syntax_retry,
                 "llm_temperature": config.llm.temperature, "embedding_model": config.retrieval.embedding_model,
-                "mock_version": 1}
+                "rerank_model": config.retrieval.rerank_model,
+                "retrieval_config": config.retrieval.model_dump(),
+                "harness_config": config.harness.model_dump(),
+                "sql_sha256": hashlib.sha256((directory / f"{args.dataset}.sqlite").read_bytes()).hexdigest()
+                    if args.system == "b4" and (directory / f"{args.dataset}.sqlite").exists() else None,
+                "mock_version": 2}
     summary = run_evaluation(questions, system, output, manifest=manifest)
     print(markdown_summary(summary))
     return summary

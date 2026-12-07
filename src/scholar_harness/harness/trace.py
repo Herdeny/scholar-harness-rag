@@ -15,6 +15,7 @@ class StepTrace(BaseModel):
     step_index: int
     kind: Literal["llm", "tool", "subagent", "compression", "hook_block", "loop_breaker"]
     tool_name: str | None = None
+    stage: str | None = None
     arguments: dict = Field(default_factory=dict)
     result_summary: dict | str = Field(default_factory=dict)
     rerank_scores: list = Field(default_factory=list)
@@ -59,14 +60,16 @@ class TurnTrace(BaseModel):
         doc_ids = [f.source_id for f in self.verified_facts if f.source_id.startswith("doc:")]
         sql_steps = [s for s in self.steps if s.tool_name == "query_sql" and s.kind in {"tool", "hook_block"}]
         metadata = {"turn_trace": self.model_dump(mode="json"),
-                    "trace": [s.model_dump(mode="json") for s in self.steps], "tool_steps": self.tool_steps}
+                    "trace": [s.model_dump(mode="json") for s in self.steps], "tool_steps": self.tool_steps,
+                    "sql_error_count": self.sql_error_count,
+                    "sql_self_heal_count": self.sql_self_heal_count}
         if sql_steps:
             metadata.update(sql_first_pass_ok=bool(sql_steps[0].result_summary.get("ok")),
                             sql_exec_ok=bool(sql_steps[-1].result_summary.get("ok")))
         return EvalPrediction(qid=self.qid, baseline="b4", provider=client.provider, model=client.model,
             answer=self.answer, citations=self.citations, is_unanswerable=self.answer.strip() == "UNANSWERABLE",
             retrieved_doc_ids=list(dict.fromkeys(s[4:].split("#")[0] for s in doc_ids)),
-            retrieved_chunk_ids=list(dict.fromkeys(s.split("#", 1)[1] for s in doc_ids if "#" in s)),
+            retrieved_chunk_ids=list(dict.fromkeys(s[4:] for s in doc_ids)),
             sql=sql_steps[-1].arguments.get("sql") if sql_steps else None,
             latency_ms=self.total_latency_ms, prompt_tokens=self.prompt_tokens,
             completion_tokens=self.completion_tokens, cost_rmb=self.cost_rmb, metadata=metadata)

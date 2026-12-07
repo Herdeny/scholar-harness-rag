@@ -7,7 +7,7 @@ from time import perf_counter
 
 from scholar_harness.baselines.common import generate, prediction
 from scholar_harness.retrieval import (
-    FaissDenseIndex, HybridRetrievalService, SearchDocsResult,
+    CRAGRelevanceFilter, FaissDenseIndex, HybridRetrievalService, SearchDocsResult,
 )
 
 
@@ -19,7 +19,8 @@ def record_stage(trace, stage, start, **details):
 
 def evidence_for(hits):
     """只向自省与生成暴露实际保留的证据，并保留可引用的块 ID。"""
-    return [{"chunk_id": hit.chunk_id, "title": hit.title, "text": hit.text}
+    return [{"chunk_id": hit.chunk_id, "title": hit.title,
+             "section_path": hit.section_path, "text": hit.text}
             for hit in hits]
 
 
@@ -41,7 +42,10 @@ class B3FixedPipelineRAG:
                   corpus_file="flattened_chunks.jsonl"):
         """默认索引拍平表格；可显式选择 chunks.jsonl，各语料使用独立索引。"""
         data_dir = Path(data_dir)
-        retrieval = HybridRetrievalService(encoder=encoder, reranker=reranker).build_or_load(
+        config = client.config.retrieval
+        # 与 B4 使用相同的配置阈值，避免两系统悄悄沿用不同过滤标准。
+        retrieval = HybridRetrievalService(encoder=encoder, reranker=reranker,
+            crag_filter=CRAGRelevanceFilter(config.crag_high_threshold, config.crag_low_threshold)).build_or_load(
             data_dir / corpus_file, data_dir / f"index_b3_{Path(corpus_file).stem}")
         return cls(retrieval, client)
 
