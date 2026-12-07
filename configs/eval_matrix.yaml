@@ -1,0 +1,53 @@
+seed: 42
+config: configs/default.yaml
+providers: [local_vllm, deepseek_api, mock]
+default_provider: local_vllm
+cloud:
+  is_batch: true
+  allow_peak: false
+  resume: true
+  cache: true
+datasets:
+  hybridqa: {development_questions: 50, evaluation_questions: 300}
+  qasper: {evaluation_questions: 200}
+  scholar_bench: {papers: 40, conversation_groups: 35, turns_per_group: 4}
+baselines:
+  B1: {name: Naive Vector RAG, retrieval: dense, flatten_tables: true, top_k: 5}
+  B2: {name: Pure Text-to-SQL, tools: [inspect_schema, query_sql], max_self_heal: 2}
+  B3:
+    name: Fixed 7-Stage Pipeline RAG
+    stages: [guardrails, rewrite, hybrid_retrieve, rerank, reflect, generate, memory]
+  B4: {name: Dynamic Harness RAG (No Router), router: false, harness: true}
+  B5:
+    name: Full Scholar-Harness-RAG
+    router: true
+    harness: true
+    subagents: true
+    memory_compression: true
+    hooks: true
+    sentence_verifier: true
+ablations:
+  - {baseline: B5, disable: router}
+  - {baseline: B5, disable: rerank}
+  - {baseline: B5, disable: sparse_retrieval}
+  - {baseline: B5, disable: subagents}
+  - {baseline: B5, disable: memory_compression}
+  - {baseline: B5, disable: sentence_verifier}
+metrics:
+  - exact_match
+  - token_f1
+  - retrieval_recall_at_5
+  - sql_execution_success_rate
+  - sql_self_heal_rate
+  - citation_precision
+  - sentence_faithfulness
+  - abstention_f1
+  - conflict_detection_f1
+  - memory_compression_consistency
+  - avg_tool_steps
+  - latency_p50
+  - latency_p95
+  - avg_prompt_tokens
+  - avg_completion_tokens
+  - token_reduction
+  - cost_rmb

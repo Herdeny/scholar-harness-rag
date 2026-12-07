@@ -1,0 +1,60 @@
+llm:
+  provider: local_vllm
+  providers:
+    local_vllm:
+      base_url: http://127.0.0.1:8000/v1
+      model: Qwen/Qwen2.5-7B-Instruct
+    deepseek_api:
+      base_url: https://api.deepseek.com/v1
+      model: deepseek-chat
+      api_key_env: DEEPSEEK_API_KEY
+    mock:
+      model: mock
+  temperature: 0.0
+  max_tokens: 2048
+  timeout_sec: 60.0
+  max_retries: 3
+  cache_path: .llm_cache/responses.sqlite3
+  ledger_path: .llm_cache/spend_ledger.jsonl
+# Project policy: historical DeepSeek UTC 16:30-00:30 discount window.
+# Current tariffs/model aliases must be reviewed before live evaluation.
+off_peak:
+  timezone: Asia/Shanghai
+  start_hhmm: '00:30'
+  end_hhmm: '08:30'
+budget:
+  total_project_budget_rmb: 300.0
+  per_run_budget_rmb: 20.0
+  peak_smoke_budget_rmb: 2.0
+  peak_max_requests: 5
+# RMB per million tokens: historical V3/R1 rate card (2025-02-26).
+# Source: https://api-docs.deepseek.com/news/news250225
+# No introductory promotion assumed; unknown models fail closed.
+pricing:
+  deepseek-chat:
+    peak: {input_cache_hit: 0.5, input_cache_miss: 2.0, output: 8.0}
+    off_peak: {input_cache_hit: 0.25, input_cache_miss: 1.0, output: 4.0}
+  deepseek-reasoner:
+    peak: {input_cache_hit: 1.0, input_cache_miss: 4.0, output: 16.0}
+    off_peak: {input_cache_hit: 0.25, input_cache_miss: 1.0, output: 4.0}
+retrieval:
+  top_k: 5
+  rrf_k: 60
+  sparse_top_k: 40
+  dense_top_k: 40
+  crag_high_threshold: 0.65
+  crag_low_threshold: 0.25
+  embedding_model: BAAI/bge-m3
+  rerank_model: BAAI/bge-reranker-v2-m3
+  embedding_device: cuda:0
+  rerank_device: cuda:0
+  model_download_source: modelscope
+harness:
+  max_tool_steps: 12
+  max_subagents: 3
+  max_question_tokens: 16000
+  compression_threshold_tokens: 10000
+  recent_observation_turns: 1
+  loop_repeat_limit: 3
+  sql_max_rows: 200
+  sql_timeout_sec: 5.0
