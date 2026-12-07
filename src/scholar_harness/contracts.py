@@ -1,4 +1,6 @@
-"""Canonical interchange schemas; defaults never share mutable state."""
+"""数据构建、检索、SQL 与评测共用的交换结构。
+
+列表和字典使用 default_factory，每条记录都有独立容器，避免实例间串数据。"""
 
 from typing import Any
 
@@ -6,6 +8,7 @@ from pydantic import BaseModel, Field
 
 
 class DocumentChunk(BaseModel):
+    """保留文献、章节、块顺序与可选表格关联的最小文档单元。"""
     chunk_id: str
     paper_id: str
     title: str = ""
@@ -18,6 +21,7 @@ class DocumentChunk(BaseModel):
 
 
 class SearchHit(DocumentChunk):
+    """在原文块上附加检索分数及来源，方便回答引用和检索诊断。"""
     score: float = 0.0
     sparse_score: float | None = None
     dense_score: float | None = None
@@ -26,6 +30,7 @@ class SearchHit(DocumentChunk):
 
 
 class RetrievalResponse(BaseModel):
+    """同时返回保留命中、过滤命中与低置信信号，提示上层是否改写查询。"""
     query: str = ""
     hits: list[SearchHit] = Field(default_factory=list)
     filtered_out: list[SearchHit] = Field(default_factory=list)
@@ -35,6 +40,7 @@ class RetrievalResponse(BaseModel):
 
 
 class SQLColumnInfo(BaseModel):
+    """单列的名称、类型、约束和默认值，来自 SQLite 表结构。"""
     name: str
     type: str = ""
     not_null: bool = False
@@ -43,6 +49,7 @@ class SQLColumnInfo(BaseModel):
 
 
 class SQLTableSchema(BaseModel):
+    """表结构及少量样例行，帮助模型生成 SQL 或修复列名与值格式。"""
     table_name: str
     columns: list[SQLColumnInfo] = Field(default_factory=list)
     row_count: int = 0
@@ -51,6 +58,7 @@ class SQLTableSchema(BaseModel):
 
 
 class SQLQueryResult(BaseModel):
+    """统一承载查询行、截断标记、错误诊断及自愈所需的结构上下文。"""
     ok: bool
     sql: str
     columns: list[str] = Field(default_factory=list)
@@ -65,6 +73,7 @@ class SQLQueryResult(BaseModel):
 
 
 class EvalQuestion(BaseModel):
+    """标准评测问题：金标准答案、证据 ID 与可选 SQL 共用同一契约。"""
     qid: str
     dataset: str
     split: str
@@ -80,6 +89,7 @@ class EvalQuestion(BaseModel):
 
 
 class EvalPrediction(BaseModel):
+    """单题预测与测量记录；元数据可保留步骤轨迹和基线特有指标。"""
     qid: str
     answer: str = ""
     baseline: str = ""
@@ -98,23 +108,15 @@ class EvalPrediction(BaseModel):
 
 
 class LLMUsageRecord(BaseModel):
+    """记录一次响应的 Token、费用和请求标识；本地缓存回放的新增费用为零。"""
     provider: str
     model: str
     prompt_tokens: int = 0
     completion_tokens: int = 0
+    # 这里是云端前缀缓存的 Token 统计；cached 字段则表示本地磁盘响应回放。
     prompt_cache_hit_tokens: int = 0
     prompt_cache_miss_tokens: int = 0
     cost_rmb: float = 0.0
     cached: bool = False
     timestamp: str = ""
     request_id: str = ""
-
-
-class BudgetSnapshot(BaseModel):
-    cumulative_rmb: float = 0.0
-    run_rmb: float = 0.0
-    reserved_rmb: float = 0.0
-    total_project_budget_rmb: float = 300.0
-    per_run_budget_rmb: float = 20.0
-    peak_requests: int = 0
-    peak_spend_rmb: float = 0.0

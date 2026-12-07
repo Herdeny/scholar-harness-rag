@@ -10,18 +10,17 @@ from scholar_harness.retrieval import HybridRetrievalService
 class B1NaiveVectorRAG:
     """只检索一次、生成一次；不使用 BM25、精排或 SQL 工具。"""
 
-    def __init__(self, retrieval, client, *, allow_peak=False):
-        """注入检索服务与统一客户端；峰时调用仍受客户端的小样本护栏约束。"""
+    def __init__(self, retrieval, client):
+        """注入检索服务与统一客户端，缓存和费用统计由客户端统一处理。"""
         self.retrieval = retrieval
         self.client = client
-        self.allow_peak = allow_peak
 
     @classmethod
-    def from_data(cls, data_dir, client, *, encoder=None, allow_peak=False):
+    def from_data(cls, data_dir, client, *, encoder=None):
         """读取 flattened_chunks.jsonl，构建或复用其独立向量索引。"""
         retrieval = HybridRetrievalService(encoder=encoder).build_or_load(
             data_dir / "flattened_chunks.jsonl", data_dir / "index_flattened")
-        return cls(retrieval, client, allow_peak=allow_peak)
+        return cls(retrieval, client)
 
     def predict(self, question):
         """接收 EvalQuestion，返回答案、检索 ID、耗时、用量和步骤轨迹。"""
@@ -42,7 +41,7 @@ class B1NaiveVectorRAG:
             {"role": "user", "content": json.dumps({
                 "question": question.question, "evidence": evidence}, ensure_ascii=False)}]
         responses = []
-        answer = generate(self.client, messages, responses, trace, self.allow_peak)
+        answer = generate(self.client, messages, responses, trace)
         return prediction(question, self.client, "b1", answer, start, responses, trace,
                           retrieved_chunk_ids=[hit.chunk_id for hit in result.hits],
                           retrieved_doc_ids=[hit.paper_id for hit in result.hits],

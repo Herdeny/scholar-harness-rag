@@ -1,4 +1,4 @@
-"""Validated YAML configuration with explicit environment overrides."""
+"""统一配置入口：先验证 YAML，再用明确列出的环境变量覆盖模型端点和设备。"""
 
 import os
 from pathlib import Path
@@ -8,20 +8,8 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field
 
 
-class OffPeakConfig(BaseModel):
-    timezone: str = "Asia/Shanghai"
-    start_hhmm: str = "00:30"
-    end_hhmm: str = "08:30"
-
-
-class BudgetConfig(BaseModel):
-    total_project_budget_rmb: float = 300.0
-    per_run_budget_rmb: float = 20.0
-    peak_smoke_budget_rmb: float = 2.0
-    peak_max_requests: int = 5
-
-
 class LLMConfig(BaseModel):
+    """模型后端与生成参数；本地、云端和 mock 共用同一套客户端配置。"""
     provider: str = "local_vllm"
     providers: dict[str, dict[str, Any]] = Field(default_factory=lambda: {
         "local_vllm": {"base_url": "http://127.0.0.1:8000/v1", "model": "Qwen/Qwen2.5-7B-Instruct"},
@@ -33,10 +21,10 @@ class LLMConfig(BaseModel):
     max_retries: int = 3
     timeout_sec: float = 60.0
     cache_path: str = ".llm_cache/responses.sqlite3"
-    ledger_path: str = ".llm_cache/spend_ledger.jsonl"
 
 
 class RetrievalConfig(BaseModel):
+    """检索模型、设备与融合/过滤阈值；允许 YAML 保留其他检索扩展项。"""
     model_config = ConfigDict(extra="allow")
     top_k: int = 5
     rrf_k: int = 60
@@ -49,6 +37,7 @@ class RetrievalConfig(BaseModel):
 
 
 class HarnessConfig(BaseModel):
+    """工具循环与只读 SQL 的运行参数，供后续 Harness 和基线复用。"""
     max_tool_steps: int = 12
     max_subagents: int = 3
     max_question_tokens: int = 16000
@@ -60,23 +49,18 @@ class HarnessConfig(BaseModel):
 
 
 class ScholarConfig(BaseModel):
+    """聚合模型、费率、检索与 Harness 配置；嵌套模型各自提供默认值。"""
     llm: LLMConfig = LLMConfig()
-    off_peak: OffPeakConfig = OffPeakConfig()
-    budget: BudgetConfig = BudgetConfig()
     pricing: dict[str, Any] = Field(default_factory=dict)
     retrieval: RetrievalConfig = RetrievalConfig()
     harness: HarnessConfig = HarnessConfig()
 
 
 def load_config(path: str | Path | None = None) -> ScholarConfig:
+    """读取可选 YAML 并验证结构；环境变量只覆盖此处列出的端点、模型和设备。"""
     data = {} if path is None else yaml.safe_load(Path(path).read_text()) or {}
     config = ScholarConfig.model_validate(data)
-    budget = config.budget.model_dump()
-    for env, key in [("SCHOLAR_TOTAL_BUDGET_RMB", "total_project_budget_rmb"),
-                     ("SCHOLAR_PER_RUN_BUDGET_RMB", "per_run_budget_rmb")]:
-        if env in os.environ:
-            budget[key] = float(os.environ[env])
-    config.budget = BudgetConfig.model_validate(budget)
+    # 只覆盖明确列出的变量，密钥仍由客户端从环境读取，不写入配置对象。
     for provider, key, env in [
         ("deepseek_api", "base_url", "DEEPSEEK_BASE_URL"),
         ("local_vllm", "base_url", "LOCAL_VLLM_BASE_URL"),

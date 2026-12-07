@@ -1,4 +1,4 @@
-"""Shared retrieval records."""
+"""检索链共用的数据结构：原文块、各阶段分数、过滤原因与耗时。"""
 
 from typing import Any, Literal
 
@@ -6,6 +6,7 @@ from pydantic import AliasChoices, BaseModel, ConfigDict, Field
 
 
 class ChunkRecord(BaseModel):
+    """保留章节和块顺序的原文记录；输入兼容 paper_id 或旧字段 doc_id。"""
     model_config = ConfigDict(populate_by_name=True)
 
     chunk_id: str
@@ -20,6 +21,7 @@ class ChunkRecord(BaseModel):
 
 
 class ScoredChunk(ChunkRecord):
+    """保留每路召回排名、融合/精排分数与相关性等级，final_score 表示当前排序依据。"""
     final_score: float
     bm25_score: float | None = None
     bm25_rank: int | None = None
@@ -31,6 +33,7 @@ class ScoredChunk(ChunkRecord):
 
 
 class FilteredChunkInfo(BaseModel):
+    """记录被 CRAG 丢弃的块及原因，便于轨迹回放而无需重复返回全文。"""
     chunk_id: str
     paper_id: str
     section_path: str
@@ -39,6 +42,7 @@ class FilteredChunkInfo(BaseModel):
 
 
 class SearchDocsResult(BaseModel):
+    """返回 Top-K 命中、过滤记录、改写信号及各阶段候选数和毫秒耗时。"""
     query: str
     mode: str
     hits: list[ScoredChunk] = Field(default_factory=list)

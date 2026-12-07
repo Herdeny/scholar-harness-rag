@@ -1,1 +1,1 @@
-"""Deterministic, zero-cloud-cost Milestone 1 corpus builders."""
+"""M1 数据构建脚本：固定种子、可复现，不产生云端模型费用。"""

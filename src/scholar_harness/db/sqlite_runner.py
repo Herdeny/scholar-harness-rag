@@ -1,4 +1,4 @@
-"""Read-only SQL execution with bounded results and repair context."""
+"""只读 SQLite 执行器：SQL 白名单、底层授权、超时/行数限制与自愈诊断。"""
 
 import difflib
 import re
@@ -14,18 +14,21 @@ _FORBIDDEN = re.compile(r"\b(INSERT|UPDATE|DELETE|REPLACE|CREATE|ALTER|DROP|TRUN
 
 
 def _scrub(sql: str) -> str:
+    """移除完整注释和字符串字面量，保留带引号标识符中的单词供关键字检查。"""
     def replace(match):
+        """忽略文本内容中的分号与关键字，标识符仅保留单词，避免误认语句分隔符。"""
         token = match.group()
         if token.startswith(("--", "/*", "'")):
             return " "
-        # Quoted identifiers still participate in keyword checks, but their
-        # punctuation must not be mistaken for statement delimiters.
+        # 带引号的列名仍参与危险关键字检查，但其中的标点不能被误认为语句分隔符。
         return " " + re.sub(r"[^\w]", " ", token[1:-1]) + " "
     return _QUOTED.sub(replace, sql)
 
 
 def validate_readonly_sql(sql: str, *, allow_explain: bool = True) -> bool:
-    """Raise ValueError for SQL outside the deterministic SELECT whitelist."""
+    """只放行单条 SELECT、WITH ... SELECT 及可选的查询计划；其余抛出 ValueError。
+
+    先清理字面量/注释，再检查未闭合片段、多语句、危险关键字及语句前缀。"""
     clean = _scrub(sql).strip()
     if not clean or "\x00" in clean or any(mark in clean for mark in ("'", '"', "`", "/*")):
         raise ValueError("Empty SQL or unterminated SQL literal/comment")
@@ -42,10 +45,12 @@ def validate_readonly_sql(sql: str, *, allow_explain: bool = True) -> bool:
 
 
 def _quote(name: str) -> str:
+    """转义标识符内部的双引号，用于内部生成的表名和结构查询。"""
     return '"' + name.replace('"', '""') + '"'
 
 
 def _authorize(action, arg1, arg2, database, trigger):
+    """在 SQLite 执行层仅允许读取、SELECT、普通函数与递归查询，并禁止加载扩展。"""
     if action == sqlite3.SQLITE_FUNCTION and str(arg2).lower() == "load_extension":
         return sqlite3.SQLITE_DENY
     allowed = {sqlite3.SQLITE_SELECT, sqlite3.SQLITE_READ, sqlite3.SQLITE_FUNCTION, sqlite3.SQLITE_RECURSIVE}
@@ -53,7 +58,9 @@ def _authorize(action, arg1, arg2, database, trigger):
 
 
 class ReadOnlySQLiteRunner:
+    """围绕已有数据库执行有界只读查询，将错误和空结果变成模型可用的修复线索。"""
     def __init__(self, db_path: str | Path, max_rows: int = 200, timeout_sec: float = 5.0):
+        """解析已有数据库的绝对路径，以 mode=ro URI 固定只读打开方式。"""
         self.db_path = Path(db_path).resolve(strict=True)
         if not self.db_path.is_file():
             raise ValueError("db_path must be an existing database file")
@@ -63,10 +70,12 @@ class ReadOnlySQLiteRunner:
 
     @contextmanager
     def _connect(self, *, authorize: bool = False):
+        """建立独立只读连接；进度回调定期检查截止时间，可额外启用执行层授权。"""
         conn = sqlite3.connect(self.uri, uri=True, timeout=self.timeout_sec)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA query_only = ON")
         deadline = time.monotonic() + self.timeout_sec
+        # 每执行约 1000 条虚拟机指令检查一次时间，超限返回非零使 SQLite 中断。
         conn.set_progress_handler(lambda: int(time.monotonic() >= deadline), 1000)
         if authorize:
             conn.set_authorizer(_authorize)
@@ -76,6 +85,7 @@ class ReadOnlySQLiteRunner:
             conn.close()
 
     def inspect_schema(self, table_names: list[str] | None = None, sample_rows: int = 2) -> list[SQLTableSchema]:
+        """读取指定表或所有用户表的列、总行数、建表 SQL 与有上限的样例行。"""
         schemas = []
         with self._connect() as conn:
             tables = conn.execute("SELECT name, sql FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name").fetchall()
@@ -93,7 +103,8 @@ class ReadOnlySQLiteRunner:
         return schemas
 
     def _context(self, sql: str) -> list[SQLTableSchema]:
-        # Read table names first; inspect only referenced or close matches.
+        # 先读表名，再只取查询涉及的表或拼写近似的表，减少自愈上下文。
+        """优先找查询引用的表，再找相近表名；都未匹配时返回全部表结构供修复。"""
         with self._connect() as conn:
             names = [r[0] for r in conn.execute("SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%'")]
         words = re.findall(r"\w+", _scrub(sql).lower())
@@ -104,6 +115,9 @@ class ReadOnlySQLiteRunner:
         return self.inspect_schema(selected or None)
 
     def query_sql(self, sql: str) -> SQLQueryResult:
+        """校验后执行查询；错误或空结果附诊断，但 SQL 重写由调用方决定。
+
+        多读一行判断截断，只向上层返回 max_rows 行；SQLite 异常转为结构化结果。"""
         started = time.monotonic()
         result = SQLQueryResult(ok=False, sql=sql)
         try:
@@ -117,12 +131,14 @@ class ReadOnlySQLiteRunner:
         try:
             with self._connect(authorize=True) as conn:
                 cursor = conn.execute(sql)
+                # 多取一行只用于判断是否截断，避免把无界结果全部载入内存。
                 rows = cursor.fetchmany(self.max_rows + 1)
                 result.columns = [c[0] for c in cursor.description or []]
                 result.rows = [dict(row) for row in rows[:self.max_rows]]
                 result.row_count = len(result.rows)
                 result.truncated = len(rows) > self.max_rows
                 result.ok = True
+            # 空结果仍是执行成功；附字段样例帮助上层调整大小写、单位和筛选值。
             if not result.rows:
                 result.schema_context = self._context(sql)
                 samples = {s.table_name: s.sample_rows for s in result.schema_context}

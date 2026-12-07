@@ -1,4 +1,4 @@
-"""Persistent SQLite metadata and syntax-safe FTS5 retrieval."""
+"""用 SQLite 保存块元数据与 FTS5 索引，支持 BM25 检索、精确查找和邻近阅读。"""
 
 from contextlib import closing
 import json
@@ -11,11 +11,9 @@ from .types import ChunkRecord, ScoredChunk
 
 
 def sanitize_fts_query(query: str, *, use_or: bool = False) -> str:
-    """Treat every Unicode word as a literal, never as FTS query grammar.
+    """把 Unicode 词项逐个加引号，避免用户输入被当成 FTS5 运算符或语法。
 
-    Cap token count to bound expression size. Boolean words are ordinary quoted
-    tokens in the strict query; the recall fallback removes them and stopwords.
-    """
+    去重后最多保留 64 项；先用 AND 严格匹配，OR 召回回退会去除布尔词及常见停用词。"""
     tokens = list(dict.fromkeys(re.findall(r"[^\W_]+", query, re.UNICODE)))[:64]
     if use_or:
         stopwords = {"and", "or", "not", "near", "a", "an", "the", "in", "of", "to", "is", "for"}
@@ -24,6 +22,7 @@ def sanitize_fts_query(query: str, *, use_or: bool = False) -> str:
 
 
 def metadata_clause(paper_ids=None, section_types=None, *, prefix=""):
+    """构造参数化的论文/章节过滤条件；None 表示不限，空列表表示不匹配任何记录。"""
     clauses, params = [], []
     for column, values in (("paper_id", paper_ids), ("section_type", section_types)):
         if values is not None:
@@ -36,15 +35,19 @@ def metadata_clause(paper_ids=None, section_types=None, *, prefix=""):
 
 
 class BM25FTSIndex:
+    """维护同库的块元数据表与全文索引，两表通过 rowid 一一对应。"""
     def __init__(self, index_dir: str | Path):
+        """只保存索引路径，实际建表和读取时再建立连接。"""
         self.path = Path(index_dir) / "fts_index.sqlite"
 
     def _connect(self):
+        """为当前操作创建连接，并让查询行能按列名读取。"""
         conn = sqlite3.connect(self.path)
         conn.row_factory = sqlite3.Row
         return conn
 
     def build(self, chunks: Sequence[ChunkRecord]) -> None:
+        """在同一事务内清空并重建元数据与 FTS5 内容，保持两表 rowid 对齐。"""
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with closing(self._connect()) as conn, conn:
             conn.execute("""CREATE TABLE IF NOT EXISTS chunks_meta (
@@ -64,16 +67,19 @@ class BM25FTSIndex:
                     (chunk.chunk_id, chunk.paper_id, chunk.title, chunk.section_path,
                      chunk.section_type, chunk.chunk_index, chunk.text, chunk.table_id,
                      json.dumps(chunk.metadata, ensure_ascii=False)))
+                # 显式复用元数据行的 rowid，检索时才能准确关联回原始块。
                 conn.execute("INSERT INTO chunks_fts(rowid, title, section_path, text) VALUES (?, ?, ?, ?)",
                     (cursor.lastrowid, chunk.title, chunk.section_path, chunk.text))
 
     @staticmethod
     def _record(row) -> ChunkRecord:
+        """还原元数据 JSON 并验证为标准原文块。"""
         data = dict(row)
         data["metadata"] = json.loads(data["metadata"])
         return ChunkRecord.model_validate(data)
 
     def all_chunks(self, paper_ids=None, section_types=None) -> list[ChunkRecord]:
+        """按论文、块顺序和 ID 稳定读取，可作为稠密索引加载与阅读工具的数据源。"""
         clause, params = metadata_clause(paper_ids, section_types)
         with closing(self._connect()) as conn, conn:
             sql = "SELECT * FROM chunks_meta WHERE 1" + clause + " ORDER BY paper_id, chunk_index, chunk_id"
@@ -81,6 +87,7 @@ class BM25FTSIndex:
         return [self._record(row) for row in rows]
 
     def search(self, query: str, top_k=25, paper_ids=None, section_types=None) -> list[ScoredChunk]:
+        """先做 AND 检索，不足 Top-K 时改用统一 OR 表达式重算；返回分数与名次。"""
         expression = sanitize_fts_query(query)
         if not expression:
             return []
@@ -90,17 +97,18 @@ class BM25FTSIndex:
                "WHERE chunks_fts MATCH ?" + clause + " ORDER BY fts_score, m.chunk_id LIMIT ?")
         with closing(self._connect()) as conn, conn:
             rows = conn.execute(sql, [expression, *params, top_k]).fetchall()
-            # Re-score all fallback candidates with the same OR expression so
-            # the final BM25 scores remain comparable and monotonically sorted.
+            # 回退时用同一 OR 表达式重算全部候选，不混用 AND/OR 两种尺度的分数。
             if len(rows) < top_k:
                 fallback = sanitize_fts_query(query, use_or=True)
                 if fallback and fallback != expression:
                     rows = conn.execute(sql, [fallback, *params, top_k]).fetchall()
+        # SQLite BM25 值越小越相关；取负号后统一成分数越大越好。
         return [ScoredChunk(**self._record(row).model_dump(), final_score=-row["fts_score"],
                             bm25_score=-row["fts_score"], bm25_rank=rank)
                 for rank, row in enumerate(rows[:top_k], 1)]
 
     def read_doc_window(self, paper_id: str, chunk_id: str, before=1, after=2) -> list[ChunkRecord]:
+        """在同一论文的有序块中定位锚点，再取前后邻近块，避免跨论文拼接。"""
         chunks = self.all_chunks(paper_ids=[paper_id])
         for index, chunk in enumerate(chunks):
             if chunk.chunk_id == chunk_id:
@@ -108,6 +116,7 @@ class BM25FTSIndex:
         return []
 
     def list_paper_sections(self, paper_id: str) -> list[dict]:
+        """按首次出现顺序汇总章节、首块 ID 与块数，供模型先看目录再精读。"""
         sections = {}
         for chunk in self.all_chunks(paper_ids=[paper_id]):
             key = (chunk.section_path, chunk.section_type)
@@ -118,6 +127,7 @@ class BM25FTSIndex:
         return list(sections.values())
 
     def grep_docs(self, pattern: str, paper_ids=None, is_regex=False, max_hits=20) -> list[ChunkRecord]:
+        """按原文精确子串或正则搜索，补足向量检索对公式、缩写和特定数值的弱项。"""
         if not pattern:
             return []
         regex = re.compile(pattern) if is_regex else None

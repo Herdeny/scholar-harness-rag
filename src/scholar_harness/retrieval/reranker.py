@@ -1,4 +1,4 @@
-"""Local BGE cross-encoder with explicit sigmoid calibration."""
+"""本地 BGE 交叉编码精排，将原始 logit 显式映射到 0..1 相关性分数。"""
 
 import logging
 import os
@@ -11,11 +11,9 @@ logger = logging.getLogger(__name__)
 
 
 def resolve_reranker_path(model_name: str) -> str:
-    """Resolve offline caches first, then ModelScope, then HuggingFace/mirror.
+    """先查本地目录与离线缓存，再依次尝试 ModelScope、HuggingFace 和镜像。
 
-    Downloads are weights only; inference never calls a paid cloud API. Avoid
-    changing global proxy/environment settings in a shared inference process.
-    """
+    只下载模型权重，推理不调用付费 API；不修改共享进程的全局代理或环境变量。"""
     from huggingface_hub import snapshot_download
 
     if Path(model_name).is_dir():
@@ -29,10 +27,10 @@ def resolve_reranker_path(model_name: str) -> str:
 
         try:
             return ms_download(model_name, local_files_only=True)
-        except Exception:  # ModelScope cache-miss classes vary between releases.
+        except Exception:  # ModelScope 各版本的缓存未命中异常类型不同。
             pass
         return ms_download(model_name)
-    except Exception as exc:  # Download errors are the intended fallback boundary.
+    except Exception as exc:  # 下载失败时才切换备用来源。
         logger.warning("ModelScope resolution failed (%s); trying HuggingFace", type(exc).__name__)
     try:
         return snapshot_download(model_name, endpoint=os.getenv("HF_ENDPOINT", "https://huggingface.co"),
@@ -44,8 +42,10 @@ def resolve_reranker_path(model_name: str) -> str:
 
 
 class BGEReranker:
+    """对查询与候选文本成对编码，输出可用于 CRAG 阈值分级的 sigmoid 分数。"""
     def __init__(self, model_name="BAAI/bge-reranker-v2-m3", device=None,
                  batch_size=32, max_length=1024, use_fp16=True):
+        """保存模型、设备、批量和长度选项，首次打分时才加载权重。"""
         self.model_name = model_name
         self.device = device or os.getenv("RERANK_DEVICE", "cuda:0")
         self.batch_size = batch_size
@@ -54,6 +54,7 @@ class BGEReranker:
         self._model = None
 
     def _load(self):
+        """加载原始 logit 输出的 CrossEncoder，CUDA 可启用半精度以减少显存占用。"""
         if self._model is None:
             import torch
             from sentence_transformers import CrossEncoder
@@ -66,6 +67,7 @@ class BGEReranker:
         return self._model
 
     def score(self, query: str, texts: Sequence[str]) -> list[float]:
+        """批量预测查询/文本对，再显式做一次 sigmoid；空列表不触发模型加载。"""
         if not texts:
             return []
         import torch
@@ -73,5 +75,6 @@ class BGEReranker:
         logits = np.asarray(self._load().predict([(query, text) for text in texts],
             batch_size=self.batch_size, activation_fn=torch.nn.Identity(),
             convert_to_numpy=True, show_progress_bar=False), dtype=np.float64).reshape(-1)
-        # Stable sigmoid, evaluated in float64 even when inference uses fp16.
+        # sigmoid(x)=exp(-log(1+exp(-x)))；logaddexp 避免极端 logit 溢出。
+        # 即使模型用 fp16 推理，此处也转 float64 计算，且只做一次 sigmoid。
         return np.exp(-np.logaddexp(0.0, -logits)).tolist()

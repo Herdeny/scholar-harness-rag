@@ -1,9 +1,7 @@
-"""Build an arXiv HTML/LaTeX corpus, source-backed metrics DB, and smoke QA.
+"""构建 arXiv HTML/LaTeX 论文库、可追溯实验指标 SQLite 库与冒烟问答集。
 
-The extractor deliberately skips ambiguous numeric cells. Each accepted score
-stores its original table, row, column, header, caption and raw value in
-``setting_notes``. Unknown model metadata remains NULL rather than being guessed.
-"""
+只提取人工审核列映射且数值无歧义的单元格；setting_notes 保存原表、行列、
+表头、说明和原始值。未知模型元数据保留 NULL，不凭空补全。"""
 from __future__ import annotations
 
 from collections import Counter
@@ -26,6 +24,7 @@ ARXIV_ID = re.compile(r"\b(?:\d{4}\.\d{4,5})(?:v\d+)?\b")
 
 
 def markdown_table(rows: list[list[str]]) -> str:
+    """将不等宽行补齐并转义竖线，保留原表顺序生成 Markdown 表格。"""
     if not rows:
         return ""
     width = max(map(len, rows))
@@ -35,7 +34,7 @@ def markdown_table(rows: list[list[str]]) -> str:
 
 
 def html_table_grid(table) -> tuple[list[list[str]], int]:
-    """Expand rowspan/colspan so column headers stay aligned with source cells."""
+    """展开 rowspan/colspan，补齐二维网格，确保多层表头与原始单元格按列对齐。"""
     occupied, rows, header_count = {}, [], 0
     for row_idx, tr in enumerate(table.find_all("tr")):
         cells = tr.find_all(["td", "th"], recursive=False)
@@ -48,6 +47,7 @@ def html_table_grid(table) -> tuple[list[list[str]], int]:
             text = normalize(cell.get_text(" "))
             for dy in range(int(cell.get("rowspan", 1))):
                 for dx in range(int(cell.get("colspan", 1))):
+                    # 跨行/跨列单元格复制到覆盖位置，后续行会跳过这些已占用列。
                     occupied[row_idx + dy, col + dx] = text
             col += int(cell.get("colspan", 1))
         last = max(c for r, c in occupied if r == row_idx)
@@ -59,6 +59,7 @@ def html_table_grid(table) -> tuple[list[list[str]], int]:
 
 
 def ancestor_path(node) -> str:
+    """从外到内读取所属章节标题，识别摘要容器，形成带层级的章节路径。"""
     headings = []
     for parent in reversed(list(node.parents)):
         if parent.name in ("section", "article"):
@@ -71,6 +72,7 @@ def ancestor_path(node) -> str:
 
 
 def extract_citations(root, paper_id: str) -> list[dict]:
+    """将正文参考链接与书目中的 arXiv ID 对齐，保存引用位置和附近原文。"""
     bibliography = {}
     for item in root.select(".ltx_bibitem, li[id^='bib'], div[id^='bib']"):
         text = normalize(item.get_text(" "))
@@ -91,8 +93,8 @@ def extract_citations(root, paper_id: str) -> list[dict]:
             key = stable_id(paper_id + cited + section + snippet)
             citations[key] = dict(citation_id=key, citing_paper_id=paper_id, cited_arxiv_id=cited,
                                   cited_title=title, section_type=section, context_snippet=snippet)
-    # Some HTML renders citations as plain text. Keep a transparent bibliography
-    # cross-reference when an arXiv ID is present but no in-text link survived.
+    # 部分 HTML 丢失正文引用链接；有 arXiv ID 的书目仍保留交叉引用。
+    # 此类记录明确标为 Bibliography，避免冒充已定位的正文引用。
     seen = {c["cited_arxiv_id"] for c in citations.values()}
     for ids, title in bibliography.values():
         for cited in sorted(ids - seen):
@@ -104,6 +106,9 @@ def extract_citations(root, paper_id: str) -> list[dict]:
 
 
 def parse_html(html: str, paper_id: str, fallback_title="") -> dict:
+    """按文档顺序提取章节、段落、公式、表格和说明，输出 Markdown 与可追溯块。
+
+    先移除导航噪声、恢复公式 LaTeX，再跳过表内重复节点；表格另存二维结构供指标抽取。"""
     soup = BeautifulSoup(html, "lxml")
     root = soup.find("article") or soup.body or soup
     title_node = root.select_one(".ltx_title_document") or root.find("h1")
@@ -112,8 +117,7 @@ def parse_html(html: str, paper_id: str, fallback_title="") -> dict:
     citations = extract_citations(root, paper_id)
     for node in root.select("script, style, nav, .ltx_page_navbar, .ltx_page_footer"):
         node.decompose()
-    # MathML's alttext is the source LaTeX; plain get_text would duplicate or
-    # garble its presentation/semantic branches.
+    # 优先恢复 MathML 中的原始 LaTeX；直接取文本会混合展示与语义分支，导致重复或乱码。
     for math in root.find_all("math"):
         annotation = math.find("annotation", attrs={"encoding": "application/x-tex"})
         latex = math.get("alttext") or (annotation.get_text() if annotation else math.get_text())
@@ -140,6 +144,7 @@ def parse_html(html: str, paper_id: str, fallback_title="") -> dict:
             if "abstract" in " ".join(classes):
                 markdown.append("## " + text)
                 continue
+            # 遇到同级或更高标题时回退栈，保证后续段落归属当前章节。
             while stack and stack[-1][0] >= level:
                 stack.pop()
             stack.append((level, text))
@@ -149,7 +154,7 @@ def parse_html(html: str, paper_id: str, fallback_title="") -> dict:
         table_id, metadata = None, {}
         if name == "table":
             if "ltx_equation" in classes or "ltx_equationgroup" in classes:
-                # LaTeXML uses HTML tables for equation layout too.
+                # LaTeXML 也用 HTML table 排版公式，这类节点按公式正文处理，不抽实验表。
                 text = normalize(node.get_text(" "))
                 if text:
                     chunks.append(chunk(paper_id, title, path, text, len(chunks)))
@@ -162,6 +167,7 @@ def parse_html(html: str, paper_id: str, fallback_title="") -> dict:
             caption_node = figure.find("figcaption") if figure else None
             caption = normalize(caption_node.get_text(" ")) if caption_node else ""
             ref = (figure or node).get("id") or f"table_{len(tables) + 1}"
+            # 同一 figure 可能含多张 tabular，添加出现次数后缀防止表 ID 冲突。
             occurrence = sum(t["ref"].split(":tabular")[0] == ref for t in tables)
             if occurrence:
                 ref += f":tabular{occurrence + 1}"
@@ -184,7 +190,7 @@ def parse_html(html: str, paper_id: str, fallback_title="") -> dict:
 
 
 def latex_text(text: str) -> str:
-    """Unwrap common prose macros without deleting math or unknown commands."""
+    """展开常见正文格式宏，统一数学定界符；保留公式与未知命令，避免误删内容。"""
     text = re.sub(r"\\(?:label|index)\{[^}]*\}", "", text)
     text = re.sub(r"\\(?:textbf|textit|emph|textrm|textnormal|mbox)\{([^{}]*)\}", r"\1", text)
     text = text.replace(r"\[", "$$").replace(r"\]", "$$").replace(r"\(", "$").replace(r"\)", "$")
@@ -194,7 +200,7 @@ def latex_text(text: str) -> str:
 
 
 def read_latex_source(content: bytes) -> str:
-    """Read sources in memory; never extract untrusted archive paths to disk."""
+    """在内存读取源码归档，选择最浅主文件并展开 include/input，避免把归档路径写到磁盘。"""
     try:
         archive = tarfile.open(fileobj=io.BytesIO(content), mode="r:*")
     except tarfile.ReadError:
@@ -208,8 +214,10 @@ def read_latex_source(content: bytes) -> str:
         raise ValueError("No LaTeX document in arXiv source archive")
 
     def expand(name, visited):
+        """递归展开归档内可找到的源文件，用已访问集合阻止循环包含。"""
         source = files[name]
         def include(match):
+            """先按当前文件相对目录再按归档根目录查找目标，缺失或循环时保留原命令。"""
             target = match[1].strip()
             candidates = [str(Path(name).parent / target), target]
             candidates += [c + ".tex" for c in candidates]
@@ -221,16 +229,18 @@ def read_latex_source(content: bytes) -> str:
 
 
 def parse_latex(source: str, paper_id: str, fallback_title="") -> dict:
+    """按章节与完整表格/摘要环境扫描源码，保留数学文本、表格行列及书目引用。"""
     source = re.sub(r"(?<!\\)%[^\n]*", "", source)
     title_match = re.search(r"\\title(?:\[[^]]*\])?\{([^{}]*(?:\{[^{}]*\}[^{}]*)*)\}", source)
     title = latex_text(title_match[1]) if title_match else fallback_title
     source = source.split(r"\begin{document}", 1)[-1]
     chunks, markdown, tables, stack = [], ["# " + title], [], []
-    # Keep complete table environments intact while scanning section headings.
+    # 章节扫描将完整表格环境作为整体处理，避免把表内换行误切成正文。
     token = re.compile(r"\\(section|subsection|subsubsection)\*?\{([^}]+)\}|"
                        r"\\begin\{(table\*?|tabular\*?|abstract)\}(.*?)\\end\{\3\}", re.S)
 
     def add(text, path, kind=None, table_id=None, **metadata):
+        """清理文本宏后写入非空段落，并保持块编号与 Markdown 内容一致。"""
         text = latex_text(text)
         if text:
             chunks.append(chunk(paper_id, title, path, text, len(chunks), kind, table_id, **metadata))
@@ -261,7 +271,7 @@ def parse_latex(source: str, paper_id: str, fallback_title="") -> dict:
             if rows:
                 tables.append(dict(ref=ref, table_id=table_id, rows=rows, header_rows=0,
                                    caption=latex_text(caption[1]) if caption else "", section_path=path))
-                # Markdown tables must retain their line breaks.
+                # 表格保留逐行换行，不能走会压缩空白的正文清洗。
                 c = chunk(paper_id, title, path, markdown_table(rows), len(chunks), "table", table_id,
                           source_table_ref=ref, caption=tables[-1]["caption"])
                 chunks.append(c)
@@ -284,6 +294,7 @@ def parse_latex(source: str, paper_id: str, fallback_title="") -> dict:
 
 
 def fetch_paper(entry: dict, raw: Path) -> dict:
+    """先尝试 arXiv/ar5iv HTML，正文不可用时回退到 arXiv LaTeX 源码。"""
     paper_id = entry["arxiv_id"]
     html_path = raw / (paper_id + ".html")
     try:
@@ -301,6 +312,7 @@ def fetch_paper(entry: dict, raw: Path) -> dict:
 
 
 def create_schema(db: sqlite3.Connection) -> None:
+    """创建论文、模型、数据集、实验指标与引用表，并建立常用查询索引。"""
     db.executescript("""
     PRAGMA foreign_keys=ON;
     CREATE TABLE papers(paper_id TEXT PRIMARY KEY, arxiv_id TEXT UNIQUE, title TEXT,
@@ -322,9 +334,9 @@ def create_schema(db: sqlite3.Connection) -> None:
 
 
 def score_number(text: str):
+    """移除数值格式宏后仅解析单个确定数值；误差棒、范围等歧义形式不抽取。"""
     text = text.replace("$", "")
-    # Font commands do not change numeric values. Error bars/ranges remain
-    # unparsed, since silently choosing one number would corrupt the benchmark.
+    # 字体宏不影响数值，可先剥离；误差棒、区间仍保持不可解析，避免随意取一个数污染基准。
     for _ in range(3):
         text = re.sub(r"\\(?:mathbf|mathrm|textbf|underline|text)\{([^{}]*)\}", r"\1", text)
     return numeric_value(text.replace(r"\%", "%").strip().rstrip("/").strip())
@@ -336,6 +348,7 @@ OWN_METHODS = {"2005.11401": "rag", "2007.01282": "fusion|fid|ours",
 
 
 def extract_metrics(paper_id: str, tables: list[dict], rules: dict) -> list[dict]:
+    """严格按人工审核表格列映射抽取指标，核对表引用与表头，逐格保存原始来源。"""
     results = []
     found_refs = {t["ref"] for t in tables}
     missing = set(rules) - found_refs
@@ -347,6 +360,7 @@ def extract_metrics(paper_id: str, tables: list[dict], rules: dict) -> list[dict
             continue
         rows, n = table["rows"], rule["header_rows"]
         group = ""
+        # 先验证人工映射的表头仍匹配，源表改版时立即报错，不静默错列。
         for col, _, _, expected, _ in rule["columns"]:
             header = " / ".join(row[col] for row in rows[:n])
             if expected.lower() not in header.lower():
@@ -365,6 +379,7 @@ def extract_metrics(paper_id: str, tables: list[dict], rules: dict) -> list[dict
                 header = " / ".join(row[col] for row in rows[:n])
                 model = label + (" / " + header if rule.get("column_model") else "")
                 model_id, dataset_id = stable_id(model), stable_id(dataset)
+                # 每个指标保留行列、原值、表头和说明，可追溯到具体源单元格。
                 notes = {"source_url": f"https://arxiv.org/html/{paper_id}#{table['ref'].split(':tabular')[0]}",
                          "row_index": row_idx, "column_index": col, "raw_value": row[col],
                          "column_header": header, "row_label": label, "row_group": group,
@@ -380,6 +395,7 @@ def extract_metrics(paper_id: str, tables: list[dict], rules: dict) -> list[dict
 
 
 def insert_metrics(db: sqlite3.Connection, results: list[dict]) -> None:
+    """先写模型和数据集再写指标行；只从明确名称提取参数规模，其余未知信息留空。"""
     for result in results:
         size = re.search(r"(\d+(?:\.\d+)?)\s*[bB]\b", result["model_name"])
         db.execute("INSERT OR IGNORE INTO models VALUES (?,?,?,?,?,?,?)", (
@@ -394,10 +410,12 @@ def insert_metrics(db: sqlite3.Connection, results: list[dict]) -> None:
 
 
 def sql_answers(db: sqlite3.Connection, sql: str) -> list[str]:
+    """执行金标准 SQL 并序列化结果行，NULL 保留显式标记。"""
     return [" | ".join("NULL" if v is None else str(v) for v in row) for row in db.execute(sql)]
 
 
 def method_chunk(chunks: list[dict], paper_id: str) -> dict:
+    """优先选择长度适中的方法段落，缺失时回退到摘要，用作确定性的原文问答证据。"""
     candidates = [c for c in chunks if c["paper_id"] == paper_id and c["section_type"] == "method"
                   and 120 <= len(c["text"]) <= 2500]
     if not candidates:
@@ -406,6 +424,7 @@ def method_chunk(chunks: list[dict], paper_id: str) -> dict:
 
 
 def smoke_questions(db: sqlite3.Connection, chunks: list[dict]) -> list[dict]:
+    """构造 12 道 SQL、4 道方法查找及 4 道跨源冒烟题，答案来自真实执行和原文。"""
     queries = [
         ("How many papers are in Scholar-Bench?", "SELECT COUNT(*) FROM papers"),
         ("How many source-backed metric cells are recorded?", "SELECT COUNT(*) FROM metrics_results"),
@@ -452,6 +471,7 @@ def smoke_questions(db: sqlite3.Connection, chunks: list[dict]) -> list[dict]:
 
 
 def build(raw_dir: Path, output_dir: Path, seed=42, manifest_path: Path = MANIFEST) -> dict:
+    """按论文清单下载并解析，写 Markdown/SQLite/语料/问答，最后检查 M1 数量门槛。"""
     manifest = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
     raw, out = raw_dir / "arxiv", output_dir / "scholar_bench"
     md_dir = out / "papers_md"
@@ -490,6 +510,7 @@ def build(raw_dir: Path, output_dir: Path, seed=42, manifest_path: Path = MANIFE
     for c in chunks:
         indices[c["paper_id"]] = max(indices[c["paper_id"]], c["chunk_index"] + 1)
     titles = {p[0]: p[2] for p in papers}
+    # B1 使用额外拍平的指标行；原始 chunks 仍保持论文段落和表格结构。
     for r in results:
         pid = r["paper_id"]
         text = (f"Paper: {titles[pid]}; Model: {r['model_name']}; Dataset: {r['dataset_name']}; "
@@ -513,6 +534,7 @@ def build(raw_dir: Path, output_dir: Path, seed=42, manifest_path: Path = MANIFE
 
 
 def main():
+    """读取目录、种子与论文清单参数，执行构建并输出统计。"""
     cli = parser(__doc__)
     cli.add_argument("--paper-manifest", type=Path, default=MANIFEST)
     args = cli.parse_args()

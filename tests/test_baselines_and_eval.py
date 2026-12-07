@@ -1,4 +1,4 @@
-"""Real dense/SQLite execution with guarded, cached offline generation."""
+"""真实稠密检索与 SQLite 执行，配合带缓存的离线生成。"""
 
 import json
 import sqlite3
@@ -9,7 +9,7 @@ import pytest
 from scholar_harness.baselines import B1NaiveVectorRAG, B2PureTextToSQL
 from scholar_harness.contracts import EvalQuestion
 from scholar_harness.db import ReadOnlySQLiteRunner
-from scholar_harness.llm import CostOffPeakGuard, LLMDiskCache, UnifiedLLMClient
+from scholar_harness.llm import LLMDiskCache, UnifiedLLMClient
 
 
 def question(**fields):
@@ -19,8 +19,7 @@ def question(**fields):
 
 def client_at(path, answers):
     return UnifiedLLMClient("mock", scripted_responses=answers,
-        cache=LLMDiskCache(path / "cache.sqlite3"),
-        guard=CostOffPeakGuard(ledger_path=path / "ledger.jsonl"))
+        cache=LLMDiskCache(path / "cache.sqlite3"))
 
 
 @pytest.fixture

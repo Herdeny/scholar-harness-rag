@@ -1,4 +1,4 @@
-"""Local hybrid retrieval with injectable inference and no import-time GPU use."""
+"""导出本地混合检索组件；可注入推理替身，导入时不占用 GPU。"""
 
 from .bm25_fts import BM25FTSIndex, sanitize_fts_query
 from .crag_filter import CRAGRelevanceFilter

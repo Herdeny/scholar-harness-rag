@@ -76,7 +76,7 @@ def test_summary_max_gold_and_metric_denominators():
     assert summary["latency_p50_s"] == 2 and summary["latency_p95_s"] == pytest.approx(2.9)
     assert summary["avg_prompt_tokens"] == 20 and summary["avg_completion_tokens"] == 4
     assert summary["total_cost_rmb"] == pytest.approx(0.3)
-    assert "| exact_match |" in markdown_summary(summary)
+    assert "| 完全匹配率（EM） |" in markdown_summary(summary)
     empty = summarize([], [])
     assert empty["exact_match"] is None and empty["total_cost_rmb"] == 0
     assert "N/A" in markdown_summary(empty)

@@ -15,28 +15,18 @@ llm:
   timeout_sec: 60.0
   max_retries: 3
   cache_path: .llm_cache/responses.sqlite3
-  ledger_path: .llm_cache/spend_ledger.jsonl
-# Project policy: historical DeepSeek UTC 16:30-00:30 discount window.
-# Current tariffs/model aliases must be reviewed before live evaluation.
-off_peak:
-  timezone: Asia/Shanghai
-  start_hhmm: '00:30'
-  end_hhmm: '08:30'
-budget:
-  total_project_budget_rmb: 300.0
-  per_run_budget_rmb: 20.0
-  peak_smoke_budget_rmb: 2.0
-  peak_max_requests: 5
-# RMB per million tokens: historical V3/R1 rate card (2025-02-26).
-# Source: https://api-docs.deepseek.com/news/news250225
-# No introductory promotion assumed; unknown models fail closed.
+# 单位：元/百万 Token。以下为 2025-02-26 历史费率，云端评测前人工核对更新。
+# 来源：https://api-docs.deepseek.com/news/news250225
+# 费率只用于估算与汇总，不控制调用时间或金额。
 pricing:
   deepseek-chat:
-    peak: {input_cache_hit: 0.5, input_cache_miss: 2.0, output: 8.0}
-    off_peak: {input_cache_hit: 0.25, input_cache_miss: 1.0, output: 4.0}
+    input_cache_hit: 0.5
+    input_cache_miss: 2.0
+    output: 8.0
   deepseek-reasoner:
-    peak: {input_cache_hit: 1.0, input_cache_miss: 4.0, output: 16.0}
-    off_peak: {input_cache_hit: 0.25, input_cache_miss: 1.0, output: 4.0}
+    input_cache_hit: 1.0
+    input_cache_miss: 4.0
+    output: 16.0
 retrieval:
   top_k: 5
   rrf_k: 60
