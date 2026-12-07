@@ -28,6 +28,7 @@ traces/
 logs/
 cache/
 .llm_cache/
+eval/runs/
 
 # OS / Editor
 .DS_Store

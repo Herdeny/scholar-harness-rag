@@ -1,0 +1,82 @@
+"""Metric edge cases and denominator/accounting checks."""
+
+import pytest
+
+from eval.metrics import (abstention_scores, exact_match, markdown_summary,
+    normalize_answer, numeric_match, percentile, recall_at_k, summarize, token_f1)
+from scholar_harness.contracts import EvalPrediction, EvalQuestion
+
+
+@pytest.mark.parametrize("answer,gold,score", [
+    ("The Alpha! [doc:c1]", "alpha", 1), ("An apple", "apple", 1),
+    ("  A   blue sky. ", "blue sky", 1), ("", "", 1), ("yes", "no", 0),
+    ("91.50001 [sql:q1]", "91.5", 1), ("1,000", "1000.0", 1),
+    ("-1.0", "1.0", 0), ("1.0", "10", 0), ("50%", "50", 0),
+    ("0.5", "50%", 0), ("1e3", "1000", 1), ("1.01", "1", 0)])
+def test_exact_match(answer, gold, score):
+    assert exact_match(answer, gold) == score
+
+
+@pytest.mark.parametrize("answer,gold,score", [
+    ("red blue", "blue green", 0.5), ("a red red blue", "red blue", 0.8),
+    ("", "x", 0), ("the", "", 1), ("1.00001", "1", 1),
+    ("-1", "1", 0), ("1.0", "10", 0), ("50%", "50", 0)])
+def test_token_f1(answer, gold, score):
+    assert token_f1(answer, gold) == pytest.approx(score)
+
+
+def test_numeric_tolerance_and_normalization():
+    assert numeric_match(".0000001", "0")
+    assert numeric_match("12.50001%", "12.5%")
+    assert not numeric_match("twelve", "12")
+    assert normalize_answer("The CAT, an animal. [doc:c2]") == "cat animal"
+
+
+def test_recall_top5_and_duplicate_hits():
+    assert recall_at_k(["a", "a", "b", "x", "y", "c"], ["a", "b", "c", "c"]) == 2 / 3
+    assert recall_at_k([], ["a"]) == 0
+    assert recall_at_k(["a"], []) is None
+
+
+def test_abstention_f1_accuracy_and_no_positives():
+    scores = abstention_scores([True, True, False, False], [True, False, True, False])
+    assert scores == {"abstention_f1": 0.5, "abstention_accuracy": 0.5}
+    assert abstention_scores([False], [False]) == {"abstention_f1": 0, "abstention_accuracy": 1}
+    assert abstention_scores([], [])["abstention_accuracy"] is None
+
+
+def test_latency_percentiles_interpolate():
+    assert percentile([4, 1, 3, 2], 50) == 2.5
+    assert percentile([4, 1, 3, 2], 95) == pytest.approx(3.85)
+    assert percentile([2], 95) == 2
+    assert percentile([], 50) is None
+
+
+def test_summary_max_gold_and_metric_denominators():
+    questions = [EvalQuestion(qid=str(i), dataset="scholar_bench", split="dev",
+        question="?", gold_answers=["alternative", "red blue"],
+        gold_chunk_ids=["c1", "c2"], gold_doc_ids=["p1"], is_unanswerable=i == 2)
+        for i in range(3)]
+    predictions = [
+        EvalPrediction(qid="0", baseline="b1", answer="Red blue [doc:c1]",
+            retrieved_chunk_ids=["c1"], retrieved_doc_ids=["p1"], latency_ms=1000,
+            prompt_tokens=10, completion_tokens=2, cost_rmb=0.1),
+        EvalPrediction(qid="1", baseline="b2", answer="no", latency_ms=2000,
+            prompt_tokens=20, completion_tokens=4, cost_rmb=0.2,
+            metadata={"sql_exec_ok": True, "sql_first_pass_ok": False}),
+        EvalPrediction(qid="2", baseline="b1", answer="UNANSWERABLE", latency_ms=3000,
+            prompt_tokens=30, completion_tokens=6)]
+    questions[2].metadata["retrieval_eligible"] = False
+    summary = summarize(questions, predictions)
+    assert summary["exact_match"] == summary["token_f1"] == 2 / 3
+    assert summary["recall_at_5"] == 0.5 and summary["doc_recall_at_5"] == 1
+    assert summary["retrieval_chunk_n"] == summary["sql_n"] == 1
+    assert summary["sql_exec_success_rate"] == 1 and summary["sql_first_pass_success_rate"] == 0
+    assert summary["abstention_f1"] == summary["abstention_accuracy"] == 1
+    assert summary["latency_p50_s"] == 2 and summary["latency_p95_s"] == pytest.approx(2.9)
+    assert summary["avg_prompt_tokens"] == 20 and summary["avg_completion_tokens"] == 4
+    assert summary["total_cost_rmb"] == pytest.approx(0.3)
+    assert "| exact_match |" in markdown_summary(summary)
+    empty = summarize([], [])
+    assert empty["exact_match"] is None and empty["total_cost_rmb"] == 0
+    assert "N/A" in markdown_summary(empty)
