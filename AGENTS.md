@@ -11,6 +11,7 @@
   - Never commit secrets, `.env` files, raw datasets, SQLite databases, or vector indexes to Git.
 - **Code Style — Readability, Chinese Comments & Minimal Complete Implementation (Mandatory)**:
   - Write **simple, flat, easy-to-understand Python code** so the project owner can read every module top-to-bottom and master all implementation details.
-  - Write **clear, generous Chinese comments and docstrings** (`中文文档字符串与关键步骤行内注释`) explaining each module's role, core data flow, algorithm logic (e.g., off-peak/budget guard, RRF, CRAG, SQL self-healing, routing, memory compression), and non-obvious lines.
+  - Write **clear, generous Chinese comments and docstrings** (`中文文档字符串与关键步骤行内注释`) explaining each module's role, core data flow, algorithm logic (e.g., RRF, CRAG, SQL self-healing, routing, memory compression), and non-obvious lines.
+  - Write **all evaluation reports, experiment summaries, and project documentation** (`eval/reports/*.md`, report templates in `eval/`, `README.md`) in clear, concise **Chinese**.
   - Keep implementations **minimal and complete**: satisfy `SPEC.md` core logic directly without over-engineering (no unnecessary `Protocol`/ABC layers, factory boilerplate, or deep indirection).
   - Omit unnecessary defensive parameter type/range checks and redundant `try/except` blocks; only catch exceptions where core business logic explicitly requires it (e.g., SQLite error -> SQL self-healing diagnostic, or download mirror fallback).
