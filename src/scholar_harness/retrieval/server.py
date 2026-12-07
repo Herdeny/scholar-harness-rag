@@ -10,8 +10,8 @@ import json
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
-from fastapi import FastAPI, HTTPException, Query
-from pydantic import BaseModel, Field
+from fastapi import FastAPI, HTTPException
+from pydantic import BaseModel
 
 from .types import ChunkRecord, SearchDocsResult
 
@@ -20,8 +20,8 @@ class SearchRequest(BaseModel):
     query: str
     paper_ids: list[str] | None = None
     section_types: list[str] | None = None
-    top_k: int = Field(default=5, ge=1)
-    candidate_k: int = Field(default=25, ge=1)
+    top_k: int = 5
+    candidate_k: int = 25
     mode: str = "hybrid_rerank"
     enable_crag: bool | None = None
 
@@ -30,7 +30,7 @@ class GrepRequest(BaseModel):
     pattern: str
     paper_ids: list[str] | None = None
     is_regex: bool = False
-    max_hits: int = Field(default=20, ge=1)
+    max_hits: int = 20
 
 
 def create_app(service=None) -> FastAPI:
@@ -50,20 +50,14 @@ def create_app(service=None) -> FastAPI:
 
     @app.post("/search", response_model=SearchDocsResult)
     def search(request: SearchRequest):
-        try:
-            return ready().search_docs(**request.model_dump())
-        except ValueError as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return ready().search_docs(**request.model_dump())
 
     @app.post("/grep", response_model=list[ChunkRecord])
     def grep(request: GrepRequest):
-        try:
-            return ready().grep_docs(**request.model_dump())
-        except ValueError as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return ready().grep_docs(**request.model_dump())
 
     @app.get("/window", response_model=list[ChunkRecord])
-    def window(paper_id: str, chunk_id: str, before: int = Query(1, ge=0), after: int = Query(2, ge=0)):
+    def window(paper_id: str, chunk_id: str, before: int = 1, after: int = 2):
         return ready().read_doc_window(paper_id, chunk_id, before, after)
 
     @app.get("/sections")

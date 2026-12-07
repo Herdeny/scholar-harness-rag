@@ -7,13 +7,12 @@ from .reranker import BGEReranker
 from .rrf import reciprocal_rank_fusion
 from .service import HybridRetrievalService
 from .types import (
-    ChunkRecord, CrossEncoderRerankerProtocol, DenseEncoderProtocol,
-    FilteredChunkInfo, ScoredChunk, SearchDocsResult,
+    ChunkRecord, FilteredChunkInfo, ScoredChunk, SearchDocsResult,
 )
 
 __all__ = [
     "BM25FTSIndex", "BGEM3Encoder", "BGEReranker", "CRAGRelevanceFilter",
-    "ChunkRecord", "CrossEncoderRerankerProtocol", "DenseEncoderProtocol",
+    "ChunkRecord",
     "FaissDenseIndex", "FilteredChunkInfo", "HybridRetrievalService",
     "ScoredChunk", "SearchDocsResult", "reciprocal_rank_fusion", "sanitize_fts_query",
 ]

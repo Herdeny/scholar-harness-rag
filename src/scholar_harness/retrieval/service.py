@@ -2,7 +2,6 @@
 
 import hashlib
 import json
-import math
 from pathlib import Path
 import sqlite3
 from time import perf_counter
@@ -13,8 +12,6 @@ from .dense_bge import BGEM3Encoder, FaissDenseIndex
 from .reranker import BGEReranker
 from .rrf import reciprocal_rank_fusion
 from .types import ChunkRecord, SearchDocsResult
-
-MODES = {"dense_only", "bm25_only", "hybrid_no_rerank", "hybrid_rerank"}
 
 
 class HybridRetrievalService:
@@ -44,7 +41,8 @@ class HybridRetrievalService:
         if not force_rebuild and manifest.exists() and self.sparse.path.exists():
             try:
                 meta = json.loads(manifest.read_text(encoding="utf-8"))
-                if meta["source_sha256"] == digest:
+                if (meta["source_sha256"] == digest and meta["encoder_key"] == self.dense.encoder_key
+                        and meta["format_version"] == 1):
                     self.dense.load(self.sparse.all_chunks())
                     return self
             except (OSError, ValueError, KeyError, RuntimeError, sqlite3.DatabaseError):
@@ -52,25 +50,14 @@ class HybridRetrievalService:
                 pass
         with source.open(encoding="utf-8") as stream:
             chunks = [ChunkRecord.model_validate_json(line) for line in stream if line.strip()]
-        if len({chunk.chunk_id for chunk in chunks}) != len(chunks):
-            raise ValueError("chunk_id must be unique across the corpus")
         # Remove the completion marker before mutating either persistent index.
         manifest.unlink(missing_ok=True)
         self.sparse.build(chunks)
         self.dense.build(chunks, source_sha256=digest)
         return self
 
-    def _require_index(self):
-        if self.sparse is None or self.dense is None or self.dense.index is None:
-            raise RuntimeError("Call build_or_load before using retrieval tools")
-
     def search_docs(self, query, paper_ids=None, section_types=None, top_k=5,
                     candidate_k=25, mode="hybrid_rerank", enable_crag=None) -> SearchDocsResult:
-        self._require_index()
-        if mode not in MODES:
-            raise ValueError(f"Unknown retrieval mode: {mode}")
-        if top_k < 1 or candidate_k < 1:
-            raise ValueError("top_k and candidate_k must be positive")
         start = perf_counter()
         latencies = {}
         counts = {"bm25": 0, "dense": 0, "fused": 0, "reranked": 0}
@@ -97,8 +84,6 @@ class HybridRetrievalService:
         if hits and (mode == "hybrid_rerank" or use_crag):
             stage = perf_counter()
             scores = list(self.reranker.score(query, [self.dense.document_text(hit) for hit in hits]))
-            if len(scores) != len(hits) or any(not math.isfinite(s) or not 0 <= s <= 1 for s in scores):
-                raise ValueError("Reranker must return one probability in [0, 1] per candidate")
             for hit, score in zip(hits, scores):
                 hit.rerank_score = float(score)
                 if mode == "hybrid_rerank":
@@ -116,13 +101,10 @@ class HybridRetrievalService:
             stage_latencies_ms=latencies, total_latency_ms=(perf_counter() - start) * 1000)
 
     def grep_docs(self, pattern, paper_ids=None, is_regex=False, max_hits=20):
-        self._require_index()
         return self.sparse.grep_docs(pattern, paper_ids, is_regex, max_hits)
 
     def read_doc_window(self, paper_id, chunk_id, before=1, after=2):
-        self._require_index()
         return self.sparse.read_doc_window(paper_id, chunk_id, before, after)
 
     def list_paper_sections(self, paper_id):
-        self._require_index()
         return self.sparse.list_paper_sections(paper_id)

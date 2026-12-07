@@ -82,7 +82,7 @@ class BM25FTSIndex:
 
     def search(self, query: str, top_k=25, paper_ids=None, section_types=None) -> list[ScoredChunk]:
         expression = sanitize_fts_query(query)
-        if top_k <= 0 or not expression:
+        if not expression:
             return []
         clause, params = metadata_clause(paper_ids, section_types, prefix="m.")
         sql = ("SELECT m.*, bm25(chunks_fts) AS fts_score FROM chunks_fts "
@@ -101,8 +101,6 @@ class BM25FTSIndex:
                 for rank, row in enumerate(rows[:top_k], 1)]
 
     def read_doc_window(self, paper_id: str, chunk_id: str, before=1, after=2) -> list[ChunkRecord]:
-        if before < 0 or after < 0:
-            raise ValueError("before and after must be nonnegative")
         chunks = self.all_chunks(paper_ids=[paper_id])
         for index, chunk in enumerate(chunks):
             if chunk.chunk_id == chunk_id:
@@ -120,12 +118,9 @@ class BM25FTSIndex:
         return list(sections.values())
 
     def grep_docs(self, pattern: str, paper_ids=None, is_regex=False, max_hits=20) -> list[ChunkRecord]:
-        if max_hits <= 0 or not pattern:
+        if not pattern:
             return []
-        try:
-            regex = re.compile(pattern) if is_regex else None
-        except re.error as exc:
-            raise ValueError(f"Invalid regular expression: {exc}") from exc
+        regex = re.compile(pattern) if is_regex else None
         result = []
         for chunk in self.all_chunks(paper_ids=paper_ids):
             if (regex.search(chunk.text) if regex else pattern in chunk.text):

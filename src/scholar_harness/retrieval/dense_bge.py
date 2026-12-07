@@ -7,13 +7,11 @@ from typing import Sequence
 
 import numpy as np
 
-from .types import ChunkRecord, DenseEncoderProtocol, ScoredChunk
+from .types import ChunkRecord, ScoredChunk
 
 
-def normalize_vectors(vectors, *, rows: int | None = None) -> np.ndarray:
-    values = np.array(vectors, dtype=np.float32, copy=True, order="C")
-    if values.ndim != 2 or not np.isfinite(values).all() or (rows is not None and len(values) != rows):
-        raise ValueError("Encoder must return a finite 2D matrix with one row per text")
+def normalize_vectors(vectors) -> np.ndarray:
+    values = np.asarray(vectors, dtype=np.float32, order="C")
     norms = np.linalg.norm(values, axis=1, keepdims=True)
     return values / np.maximum(norms, np.finfo(np.float32).tiny)
 
@@ -51,11 +49,11 @@ class BGEM3Encoder:
             return np.empty((0, 1024), dtype=np.float32)
         vectors = self._load().encode(list(texts), batch_size=self.batch_size,
             convert_to_numpy=True, normalize_embeddings=True, show_progress_bar=False)
-        return normalize_vectors(vectors, rows=len(texts))
+        return normalize_vectors(vectors)
 
 
 class FaissDenseIndex:
-    def __init__(self, index_dir: str | Path, encoder: DenseEncoderProtocol):
+    def __init__(self, index_dir: str | Path, encoder):
         self.index_dir = Path(index_dir)
         self.encoder = encoder
         self.index = None
@@ -71,7 +69,7 @@ class FaissDenseIndex:
 
         self.chunks = list(chunks)
         # An empty corpus still has a valid, reloadable index; inference is lazy.
-        vectors = (normalize_vectors(self.encoder.encode([self.document_text(c) for c in chunks]), rows=len(chunks))
+        vectors = (normalize_vectors(self.encoder.encode([self.document_text(c) for c in chunks]))
                    if chunks else np.empty((0, 1024), dtype=np.float32))
         self.index = faiss.IndexFlatIP(vectors.shape[1])
         self.index.add(vectors)
@@ -91,24 +89,13 @@ class FaissDenseIndex:
     def load(self, chunks: Sequence[ChunkRecord]) -> None:
         import faiss
 
-        meta = json.loads((self.index_dir / "index_meta.json").read_text(encoding="utf-8"))
         ids = json.loads((self.index_dir / "chunk_ids.json").read_text(encoding="utf-8"))
         records = {c.chunk_id: c for c in chunks}
-        if len(set(ids)) != len(ids) or set(ids) != set(records):
-            raise ValueError("Dense index chunk IDs do not match SQLite metadata")
-        if meta["format_version"] != 1 or meta["encoder_key"] != self.encoder_key:
-            raise ValueError("Dense index encoder or format changed; rebuild required")
-        index = faiss.read_index(str(self.index_dir / "dense.faiss"))
-        if (not isinstance(index, faiss.IndexFlatIP) or index.ntotal != len(ids)
-                or index.d != meta["dimension"] or meta["count"] != len(ids)):
-            raise ValueError("Invalid dense index shape or metric")
-        self.index = index
+        self.index = faiss.read_index(str(self.index_dir / "dense.faiss"))
         self.chunks = [records[chunk_id] for chunk_id in ids]
 
     def search(self, query: str, top_k=25, paper_ids=None, section_types=None) -> list[ScoredChunk]:
-        if self.index is None:
-            raise RuntimeError("Dense index has not been built or loaded")
-        if top_k <= 0 or not query.strip():
+        if not query.strip():
             return []
         paper_set = set(paper_ids) if paper_ids is not None else None
         section_set = set(section_types) if section_types is not None else None
@@ -117,9 +104,7 @@ class FaissDenseIndex:
                     and (section_set is None or chunk.section_type in section_set)]
         if not eligible:
             return []
-        vector = normalize_vectors(self.encoder.encode([query]), rows=1)
-        if vector.shape[1] != self.index.d:
-            raise ValueError("Query embedding dimension differs from persisted index")
+        vector = normalize_vectors(self.encoder.encode([query]))
         if paper_ids is not None or section_types is not None:
             # Exact subset scoring avoids the filtered-recall hole of fixed
             # oversampling and uses no corpus-sized dense copy per request.

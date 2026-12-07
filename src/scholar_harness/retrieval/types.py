@@ -1,8 +1,7 @@
-"""Shared retrieval records and injectable inference contracts."""
+"""Shared retrieval records."""
 
-from typing import Any, Literal, Protocol, Sequence, runtime_checkable
+from typing import Any, Literal
 
-import numpy as np
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field
 
 
@@ -49,21 +48,3 @@ class SearchDocsResult(BaseModel):
     candidate_counts: dict[str, int] = Field(default_factory=dict)
     stage_latencies_ms: dict[str, float] = Field(default_factory=dict)
     total_latency_ms: float = 0.0
-
-
-@runtime_checkable
-class DenseEncoderProtocol(Protocol):
-    """Return one finite vector per text; the index normalizes vectors itself.
-
-    Implementations should expose a stable ``cache_key`` when their embedding
-    configuration can change. Otherwise the qualified class name is used.
-    """
-
-    def encode(self, texts: Sequence[str]) -> np.ndarray: ...
-
-
-@runtime_checkable
-class CrossEncoderRerankerProtocol(Protocol):
-    """Return sigmoid probabilities, in input order, without reordering texts."""
-
-    def score(self, query: str, texts: Sequence[str]) -> Sequence[float]: ...

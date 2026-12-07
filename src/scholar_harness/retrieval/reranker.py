@@ -73,7 +73,5 @@ class BGEReranker:
         logits = np.asarray(self._load().predict([(query, text) for text in texts],
             batch_size=self.batch_size, activation_fn=torch.nn.Identity(),
             convert_to_numpy=True, show_progress_bar=False), dtype=np.float64).reshape(-1)
-        if len(logits) != len(texts) or not np.isfinite(logits).all():
-            raise ValueError("Cross-encoder returned invalid logits")
         # Stable sigmoid, evaluated in float64 even when inference uses fp16.
         return np.exp(-np.logaddexp(0.0, -logits)).tolist()
