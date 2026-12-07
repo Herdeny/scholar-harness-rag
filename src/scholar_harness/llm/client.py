@@ -1,14 +1,13 @@
 """One cached, guarded interface for local, cloud and offline chat models."""
 
 import asyncio
-import inspect
 import os
 from collections.abc import Callable, Iterable
 from typing import Any
 
-from openai import APIConnectionError, APIStatusError, AsyncOpenAI, OpenAI
+from openai import APIConnectionError, APIStatusError, OpenAI
 from pydantic import BaseModel, Field
-from tenacity import AsyncRetrying, Retrying, retry_if_exception, stop_after_attempt, wait_exponential
+from tenacity import Retrying, retry_if_exception, stop_after_attempt, wait_exponential
 
 from scholar_harness.config import ScholarConfig, load_config
 from scholar_harness.contracts import LLMUsageRecord
@@ -39,11 +38,9 @@ class UnifiedLLMClient:
                  guard: CostOffPeakGuard | None = None,
                  mock_handler: Callable[..., Any] | None = None,
                  scripted_responses: Iterable[str | dict] | None = None,
-                 sdk_client: Any = None, async_sdk_client: Any = None):
+                 sdk_client: Any = None):
         self.config = config or load_config()
         self.provider = provider or self.config.llm.provider
-        if self.provider not in {"local_vllm", "deepseek_api", "mock"}:
-            raise ValueError(f"Unsupported provider: {self.provider}")
         settings = self.config.llm.providers[self.provider]
         self.model = model or settings["model"]
         self.cache = cache if cache is not None else LLMDiskCache(self.config.llm.cache_path)
@@ -54,7 +51,6 @@ class UnifiedLLMClient:
         self.mock_handler = mock_handler
         self.scripted_responses = iter(scripted_responses) if scripted_responses is not None else None
         self._sdk = sdk_client
-        self._async_sdk = async_sdk_client
 
     def _sdk_options(self) -> dict:
         settings = self.config.llm.providers[self.provider]
@@ -70,8 +66,6 @@ class UnifiedLLMClient:
         request = {"model": self.model, "messages": messages,
                    "temperature": self.config.llm.temperature if temperature is None else temperature,
                    "max_tokens": self.config.llm.max_tokens if max_tokens is None else max_tokens}
-        if request["max_tokens"] <= 0:
-            raise ValueError("max_tokens must be positive")
         for key, value in [("tools", tools), ("tool_choice", tool_choice), ("response_format", response_format), ("seed", seed)]:
             if value is not None:
                 request[key] = value
@@ -141,28 +135,8 @@ class UnifiedLLMClient:
                 return self._finish(raw, reservation, key, request)
         raise RuntimeError("Retry loop ended unexpectedly")
 
-    async def achat(self, messages: list[dict[str, Any]], *, tools: Any = None, tool_choice: Any = None,
-                    temperature: float | None = None, max_tokens: int | None = None,
-                    response_format: Any = None, seed: int | None = None, allow_peak: bool = False,
-                    is_batch: bool = False, allow_peak_batch: bool = False) -> LLMResponse:
-        request, key = self._request(messages, tools=tools, tool_choice=tool_choice, temperature=temperature,
-                                     max_tokens=max_tokens, response_format=response_format, seed=seed)
-        cached = await asyncio.to_thread(self._cached, key)
-        if cached is not None:
-            return cached
-        async for attempt in AsyncRetrying(**self._retry_options()):
-            with attempt:
-                reservation = await asyncio.to_thread(self._reserve, request, allow_peak, is_batch, allow_peak_batch)
-                if self.provider != "mock" and self._async_sdk is None:
-                    self._async_sdk = AsyncOpenAI(**self._sdk_options())
-                if self.provider == "mock":
-                    raw = self._mock(request)
-                    if inspect.isawaitable(raw):
-                        raw = await raw
-                else:
-                    raw = await self._async_sdk.chat.completions.create(**request)
-                return await asyncio.to_thread(self._finish, raw, reservation, key, request)
-        raise RuntimeError("Retry loop ended unexpectedly")
+    async def achat(self, *args, **kwargs) -> LLMResponse:
+        return await asyncio.to_thread(self.chat, *args, **kwargs)
 
     complete = chat
     acomplete = achat

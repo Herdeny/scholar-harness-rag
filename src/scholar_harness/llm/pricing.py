@@ -5,8 +5,6 @@ Defaults are the non-promotional 2025-02-26 tariff, not a claim about live
 """
 
 import json
-import math
-from decimal import Decimal
 from typing import Any
 
 DEFAULT_RATES = {
@@ -24,12 +22,6 @@ DEFAULT_RATES = {
 class TokenPricing:
     def __init__(self, rates: dict[str, Any] | None = None):
         self.rates = rates or DEFAULT_RATES
-        for periods in self.rates.values():
-            for period in ("peak", "off_peak"):
-                for key in ("input_cache_hit", "input_cache_miss", "output"):
-                    value = float(periods[period][key])
-                    if not math.isfinite(value) or value < 0:
-                        raise ValueError("Token prices must be finite and nonnegative")
 
     def estimate_cost(self, provider: str, model: str, prompt_tokens: int,
                       completion_tokens: int, *, off_peak: bool = False,
@@ -40,12 +32,10 @@ class TokenPricing:
             raise ValueError(f"Unsupported provider: {provider}")
         if model not in self.rates:
             raise ValueError(f"No configured price for model: {model}")
-        if min(prompt_tokens, completion_tokens, cache_hit_tokens) < 0 or cache_hit_tokens > prompt_tokens:
-            raise ValueError("Invalid token usage")
         rates = self.rates[model]["off_peak" if off_peak else "peak"]
-        return float((Decimal(cache_hit_tokens) * Decimal(str(rates["input_cache_hit"]))
-                      + Decimal(prompt_tokens - cache_hit_tokens) * Decimal(str(rates["input_cache_miss"]))
-                      + Decimal(completion_tokens) * Decimal(str(rates["output"]))) / Decimal(1_000_000))
+        return ((cache_hit_tokens * rates["input_cache_hit"])
+                + ((prompt_tokens - cache_hit_tokens) * rates["input_cache_miss"])
+                + (completion_tokens * rates["output"])) / 1_000_000
 
 
 def estimate_input_tokens(messages: list[dict[str, Any]], **request_fields: Any) -> int:

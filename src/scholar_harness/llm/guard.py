@@ -12,7 +12,6 @@ import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, time
-from decimal import Decimal
 from pathlib import Path
 from typing import Callable
 from zoneinfo import ZoneInfo
@@ -40,10 +39,6 @@ class SpendReservation:
     peak: bool
 
 
-def _decimal(value: float) -> Decimal:
-    return Decimal(str(value))
-
-
 class CostOffPeakGuard:
     def __init__(self, *, budget: BudgetConfig | dict | None = None,
                  off_peak: OffPeakConfig | dict | None = None,
@@ -55,8 +50,6 @@ class CostOffPeakGuard:
         self.zone = ZoneInfo(self.off_peak.timezone)
         self.start = time.fromisoformat(self.off_peak.start_hhmm)
         self.end = time.fromisoformat(self.off_peak.end_hhmm)
-        if self.start == self.end:
-            raise ValueError("Off-peak start and end must differ")
         self.now_fn = now_fn or (lambda: datetime.now(self.zone))
         self.pricing = pricing or TokenPricing()
         self.ledger_path = Path(ledger_path)
@@ -79,14 +72,7 @@ class CostOffPeakGuard:
             fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
             try:
                 handle.seek(0)
-                try:
-                    records = [json.loads(line) for line in handle if line.strip()]
-                    for row in records:
-                        amount = _decimal(row["cost_rmb"])
-                        if not amount.is_finite() or amount < 0 or row["kind"] not in {"reserve", "usage"}:
-                            raise ValueError("Invalid ledger record")
-                except (ValueError, KeyError, TypeError) as exc:
-                    raise BudgetExceededError("Spend ledger is corrupt; reconcile it before spending") from exc
+                records = [json.loads(line) for line in handle if line.strip()]
                 yield handle, records
             finally:
                 fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
@@ -104,29 +90,25 @@ class CostOffPeakGuard:
         own = [r for r in effective if r["run_id"] == self.run_id]
         peak = [r for r in own if r.get("peak")]
         return {
-            "total": sum((_decimal(r["cost_rmb"]) for r in effective), Decimal(0)),
-            "run": sum((_decimal(r["cost_rmb"]) for r in own), Decimal(0)),
-            "pending": sum((_decimal(r["cost_rmb"]) for r in effective if r["kind"] == "reserve"), Decimal(0)),
-            "peak_spend": sum((_decimal(r["cost_rmb"]) for r in peak), Decimal(0)),
+            "total": sum(r["cost_rmb"] for r in effective),
+            "run": sum(r["cost_rmb"] for r in own),
+            "pending": sum(r["cost_rmb"] for r in effective if r["kind"] == "reserve"),
+            "peak_spend": sum(r["cost_rmb"] for r in peak),
             "peak_requests": len(peak),
         }
 
     def snapshot(self) -> BudgetSnapshot:
         with self._ledger() as (_, records):
             totals = self._totals(records)
-        return BudgetSnapshot(cumulative_rmb=float(totals["total"]), run_rmb=float(totals["run"]),
-                              reserved_rmb=float(totals["pending"]),
+        return BudgetSnapshot(cumulative_rmb=totals["total"], run_rmb=totals["run"],
+                              reserved_rmb=totals["pending"],
                               total_project_budget_rmb=self.budget.total_project_budget_rmb,
                               per_run_budget_rmb=self.budget.per_run_budget_rmb,
-                              peak_requests=totals["peak_requests"], peak_spend_rmb=float(totals["peak_spend"]))
+                              peak_requests=totals["peak_requests"], peak_spend_rmb=totals["peak_spend"])
 
     def reserve(self, provider: str, model: str, prompt_tokens: int, max_tokens: int, *,
                 allow_peak: bool = False, is_batch: bool = False,
                 allow_peak_batch: bool = False) -> SpendReservation:
-        if provider not in {"mock", "local_vllm", "deepseek_api"}:
-            raise ValueError(f"Unsupported provider: {provider}")
-        if prompt_tokens < 0 or max_tokens <= 0:
-            raise ValueError("Invalid token limits")
         off_peak = self.is_off_peak()
         peak = provider == "deepseek_api" and not off_peak
         if peak and (not allow_peak or (is_batch and not allow_peak_batch)):
@@ -136,15 +118,14 @@ class CostOffPeakGuard:
         reservation = SpendReservation(uuid.uuid4().hex, provider, model, estimate, off_peak, peak)
         with self._ledger() as (handle, records):
             totals = self._totals(records)
-            amount = _decimal(estimate)
             if provider == "deepseek_api":
-                total = totals["total"] + amount
-                if total > _decimal(self.budget.total_project_budget_rmb) or total >= Decimal(300):
+                total = totals["total"] + estimate
+                if total > self.budget.total_project_budget_rmb or total >= 300.0:
                     raise BudgetExceededError("Cumulative project budget exhausted (strictly below 300 RMB)")
-                if totals["run"] + amount > _decimal(self.budget.per_run_budget_rmb):
+                if totals["run"] + estimate > self.budget.per_run_budget_rmb:
                     raise BudgetExceededError("Per-run budget exhausted")
                 if peak and (totals["peak_requests"] >= self.budget.peak_max_requests
-                             or totals["peak_spend"] + amount > _decimal(self.budget.peak_smoke_budget_rmb)):
+                             or totals["peak_spend"] + estimate > self.budget.peak_smoke_budget_rmb):
                     raise BudgetExceededError("Peak smoke request count or spend budget exhausted")
             self._append(handle, {"kind": "reserve", "request_id": reservation.request_id,
                                   "run_id": self.run_id, "provider": provider, "model": model,

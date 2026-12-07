@@ -100,11 +100,11 @@ class EvalPrediction(BaseModel):
 class LLMUsageRecord(BaseModel):
     provider: str
     model: str
-    prompt_tokens: int = Field(default=0, ge=0)
-    completion_tokens: int = Field(default=0, ge=0)
-    prompt_cache_hit_tokens: int = Field(default=0, ge=0)
-    prompt_cache_miss_tokens: int = Field(default=0, ge=0)
-    cost_rmb: float = Field(default=0.0, ge=0)
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    prompt_cache_hit_tokens: int = 0
+    prompt_cache_miss_tokens: int = 0
+    cost_rmb: float = 0.0
     cached: bool = False
     timestamp: str = ""
     request_id: str = ""

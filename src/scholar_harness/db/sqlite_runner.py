@@ -57,8 +57,6 @@ class ReadOnlySQLiteRunner:
         self.db_path = Path(db_path).resolve(strict=True)
         if not self.db_path.is_file():
             raise ValueError("db_path must be an existing database file")
-        if max_rows <= 0 or timeout_sec <= 0:
-            raise ValueError("Result limit and timeout must be positive")
         self.max_rows = max_rows
         self.timeout_sec = timeout_sec
         self.uri = self.db_path.as_uri() + "?mode=ro"

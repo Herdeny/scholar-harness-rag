@@ -15,10 +15,10 @@ class OffPeakConfig(BaseModel):
 
 
 class BudgetConfig(BaseModel):
-    total_project_budget_rmb: float = Field(default=300.0, gt=0, le=300, allow_inf_nan=False)
-    per_run_budget_rmb: float = Field(default=20.0, gt=0, allow_inf_nan=False)
-    peak_smoke_budget_rmb: float = Field(default=2.0, ge=0, allow_inf_nan=False)
-    peak_max_requests: int = Field(default=5, ge=0)
+    total_project_budget_rmb: float = 300.0
+    per_run_budget_rmb: float = 20.0
+    peak_smoke_budget_rmb: float = 2.0
+    peak_max_requests: int = 5
 
 
 class LLMConfig(BaseModel):
@@ -29,9 +29,9 @@ class LLMConfig(BaseModel):
         "mock": {"model": "mock"},
     })
     temperature: float = 0.0
-    max_tokens: int = Field(default=2048, gt=0)
-    max_retries: int = Field(default=3, ge=1)
-    timeout_sec: float = Field(default=60.0, gt=0)
+    max_tokens: int = 2048
+    max_retries: int = 3
+    timeout_sec: float = 60.0
     cache_path: str = ".llm_cache/responses.sqlite3"
     ledger_path: str = ".llm_cache/spend_ledger.jsonl"
 
@@ -60,12 +60,12 @@ class HarnessConfig(BaseModel):
 
 
 class ScholarConfig(BaseModel):
-    llm: LLMConfig = Field(default_factory=LLMConfig)
-    off_peak: OffPeakConfig = Field(default_factory=OffPeakConfig)
-    budget: BudgetConfig = Field(default_factory=BudgetConfig)
+    llm: LLMConfig = LLMConfig()
+    off_peak: OffPeakConfig = OffPeakConfig()
+    budget: BudgetConfig = BudgetConfig()
     pricing: dict[str, Any] = Field(default_factory=dict)
-    retrieval: RetrievalConfig = Field(default_factory=RetrievalConfig)
-    harness: HarnessConfig = Field(default_factory=HarnessConfig)
+    retrieval: RetrievalConfig = RetrievalConfig()
+    harness: HarnessConfig = HarnessConfig()
 
 
 def load_config(path: str | Path | None = None) -> ScholarConfig:
