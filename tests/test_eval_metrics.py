@@ -2,8 +2,20 @@
 
 import pytest
 
-from eval.metrics import (abstention_scores, exact_match, markdown_summary,
-    normalize_answer, numeric_match, percentile, recall_at_k, summarize, token_f1)
+from eval.metrics import (
+    abstention_scores,
+    citation_precision,
+    conflict_detection_f1,
+    exact_match,
+    markdown_summary,
+    normalize_answer,
+    numeric_match,
+    percentile,
+    recall_at_k,
+    sentence_faithfulness,
+    summarize,
+    token_f1,
+)
 from scholar_harness.contracts import EvalPrediction, EvalQuestion
 
 
@@ -97,3 +109,18 @@ def test_sql_heal_counts_are_weighted_by_errors_and_tool_steps_include_all_quest
     assert summary["avg_tool_steps"] == 4
     assert summarize([questions[2]], [predictions[2]])["sql_self_heal_rate"] is None
     assert summarize([], [])["avg_tool_steps"] is None
+
+
+def test_m3_verifier_and_conflict_metrics_have_independent_denominators():
+    """未启用核验与没有冲突标签的题都不应被当作负例加入检测分母。"""
+    qs = [EvalQuestion(qid=str(i), dataset="scholar_bench_conflict", split="test",
+        question="?", gold_answers=["ok"], metadata={"has_conflict": flag})
+        for i, flag in enumerate([True, True, False, False])]
+    ps = [EvalPrediction(qid=str(i), metadata={"conflict_detected": flag,
+        "citation_precision": 0.5 if i == 0 else None, "sentence_faithfulness": 0.75 if i == 0 else None})
+        for i, flag in enumerate([True, False, True, None])]
+    assert citation_precision(ps) == 0.5 and sentence_faithfulness(ps) == 0.75
+    score = conflict_detection_f1(qs, ps)
+    assert score["conflict_n"] == 3 and score["conflict_detection_precision"] == 0.5
+    assert score["conflict_detection_recall"] == score["conflict_detection_f1"] == 0.5
+    assert conflict_detection_f1([], ps)["conflict_detection_f1"] is None

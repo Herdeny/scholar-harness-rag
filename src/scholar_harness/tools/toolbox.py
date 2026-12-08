@@ -11,14 +11,30 @@ from scholar_harness.contracts import SQLQueryResult
 from scholar_harness.db.sqlite_runner import validate_readonly_sql
 
 
+def supplied_evidence(question):
+    """展开题面明确给出的两份材料；保留受控来源，不能冒充底库检索结果。
+
+    边界冲突题的来源 A/B 是用户提供的待核对材料。此处只登记可见文本，
+    不读取 gold 或 metadata，也不宣称材料已经通过事实核验。
+    """
+    match = re.search(r"\n来源 A \[([^\]\s]+)\]：(.*?)\n来源 B \[([^\]\s]+)\]：(.*)", question, re.S)
+    if not match:
+        return {}
+    return {"origin": "user_supplied", "verified_facts": [
+        {"source_id": match[1], "claim": match[2], "snippet": match[2]},
+        {"source_id": match[3], "claim": match[4], "snippet": match[4]}]}
+
+
 class MultiSourceToolbox:
     """把六个原子方法包装为 JSON 结果，并记录当前问题实际暴露的证据标识。"""
 
-    def __init__(self, retrieval, sql_runner=None, *, dataset=None):
+    def __init__(self, retrieval, sql_runner=None, *, dataset=None, enable_crag=True):
         """接收已有服务；QASPER 等纯文档数据集可省略 sql_runner。"""
         self.retrieval = retrieval
         self.sql_runner = sql_runner
         self.dataset = dataset
+        self.enable_crag = enable_crag
+        self.sql_namespace = ""
         self.seen_chunk_ids: set[str] = set()
         self.seen_sql_refs: dict[str, dict] = {}
         self._sql_counter = 0
@@ -28,11 +44,12 @@ class MultiSourceToolbox:
         """说明当前数据集是否提供结构化查询能力。"""
         return self.sql_runner is not None
 
-    def reset_turn(self) -> None:
+    def reset_turn(self, *, sql_namespace="") -> None:
         """新问题开始时清空观测账本，SQL 引用重新从 sql:q1 编号。"""
         self.seen_chunk_ids.clear()
         self.seen_sql_refs.clear()
         self._sql_counter = 0
+        self.sql_namespace = sql_namespace
 
     def _doc_hit(self, chunk) -> dict:
         """从原文块提取简洁证据；登记 ID 并生成可由核验器检查的引用。"""
@@ -45,7 +62,7 @@ class MultiSourceToolbox:
                     section_types: list[str] | None = None, top_k: int = 5) -> dict:
         """混合召回、精排并过滤，保留丢弃原因和低置信改写提示供 Trace 使用。"""
         result = self.retrieval.search_docs(query, paper_ids=paper_ids,
-            section_types=section_types, top_k=top_k, mode="hybrid_rerank", enable_crag=True)
+            section_types=section_types, top_k=top_k, mode="hybrid_rerank", enable_crag=self.enable_crag)
         hits = [dict(self._doc_hit(hit), title=hit.title, section_type=hit.section_type,
                      rerank_score=hit.rerank_score, relevance_grade=hit.relevance_grade)
                 for hit in result.hits]
@@ -140,7 +157,7 @@ class MultiSourceToolbox:
         else:
             result = self.sql_runner.query_sql(sql)
         self._sql_counter += 1
-        sql_ref = f"sql:q{self._sql_counter}"
+        sql_ref = f"sql:{self.sql_namespace}q{self._sql_counter}"
         output = dict(result.model_dump(mode="json"), sql_ref=sql_ref, citation=f"[{sql_ref}]")
         self.seen_sql_refs[sql_ref] = output
         return output

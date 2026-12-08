@@ -257,3 +257,25 @@ def test_optional_mock_llm_entailment_is_offline(tmp_path, decision, supported):
     # 数值硬约束在模型前执行；第二次错误数值检查不能消耗另一个脚本响应。
     assert not verifier.check_sentence_support("Atlas achieves 95% accuracy on MMLU.", [FACT])
     assert client.provider == "mock"
+
+
+def test_numeric_sql_scalar_is_supported_without_entity_tokens():
+    """标量统计答案没有英文实体词，但应通过真实 SQL 数字核对。"""
+    report = SelfRAGVerifier().verify("78.5 [sql:q1]", {SQL: '[{"metric_value":78.5}]'})
+    assert not report.abstained and report.citation_precision == 1
+    assert SelfRAGVerifier().verify("99 [sql:q1]", {SQL: '[{"metric_value":78.5}]'}).abstained
+
+
+def test_conflict_word_inside_source_id_is_not_disclosure():
+    """受控来源 ID 带 conflict 字样，不代表草稿已经用自然语言披露冲突。"""
+    controlled = "controlled:conflict_11:b"
+    report = SelfRAGVerifier().verify(
+        f"Atlas MMLU accuracy 78.5% [{DOC}]. Atlas MMLU accuracy 81.4% [{controlled}].",
+        {DOC: FACT, controlled: "Atlas MMLU accuracy 81.4%."})
+    assert report.conflict_detected and "冲突" in report.verified_answer
+    assert controlled in report.verified_answer
+
+
+def test_unlabelled_table_cells_are_not_cross_compared_as_same_metric():
+    """同模型的多列分数没有指标名时，不能将所有数值笛卡尔积误报成冲突。"""
+    assert SelfRAGVerifier().detect_conflicts({DOC: "| Atlas | 29.3 | 71.8 |", SQL: "| Atlas | 55.81 | 36.44 |"}) == []

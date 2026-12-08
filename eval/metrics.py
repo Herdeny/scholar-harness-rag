@@ -4,17 +4,17 @@
 或 1e-6 绝对误差；保留百分号单位，避免把 50%、50 和 0.5 混为一谈。
 """
 
-from collections import Counter
 import math
 import re
 import string
+from collections import Counter
 
 NUMBER = r"([+-]?(?:\d[\d,]*(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?)\s*(%)?"
 
 
 def strip_citations(text):
     """移除文档或 SQL 引用标签，避免引用 ID 影响答案评分。"""
-    return re.sub(r"\[(?:doc|sql):[^\]]+\]", "", text).strip()
+    return re.sub(r"\[(?:doc|sql|controlled):[^\]]+\]", "", text).strip()
 
 
 def normalize_answer(text):
@@ -84,6 +84,66 @@ def mean(values):
     return sum(values) / len(values) if values else None
 
 
+def citation_precision(predictions):
+    """仅平均实际经过核验的草稿审计值；关闭 verifier 的预测不参与分母。"""
+    return mean([p.metadata["citation_precision"] for p in predictions
+                 if p.metadata.get("citation_precision") is not None])
+
+
+def sentence_faithfulness(predictions):
+    """句级支持率按核验预测求均值，保留删改前草稿的审计语义。"""
+    return mean([p.metadata["sentence_faithfulness"] for p in predictions
+                 if p.metadata.get("sentence_faithfulness") is not None])
+
+
+def conflict_detection_f1(questions, predictions):
+    """仅使用显式标注 has_conflict 且经过核验的样本，正负对照均计入。"""
+    by_qid = {q.qid: q for q in questions}
+    pairs = [(bool(by_qid[p.qid].metadata["has_conflict"]), bool(p.metadata["conflict_detected"]))
+             for p in predictions if p.qid in by_qid and "has_conflict" in by_qid[p.qid].metadata
+             and p.metadata.get("conflict_detected") is not None]
+    tp = sum(g and p for g, p in pairs)
+    fp = sum(not g and p for g, p in pairs)
+    fn = sum(g and not p for g, p in pairs)
+    return {"conflict_n": len(pairs),
+            "conflict_detection_precision": tp / (tp + fp) if tp + fp else (0.0 if pairs else None),
+            "conflict_detection_recall": tp / (tp + fn) if tp + fn else (0.0 if pairs else None),
+            "conflict_detection_f1": 2 * tp / (2 * tp + fp + fn) if 2 * tp + fp + fn else (0.0 if pairs else None)}
+
+
+def memory_compression_consistency(uncompressed_preds, compressed_preds):
+    """按 qid 配对同一会话的回答；报告 EM 一致率与词项 F1 保持率。
+
+    这是压缩前后答案的保留程度，不是对金答案的质量分数。缺失预测按零分计入，
+    并单列配对覆盖率，避免只比较容易成功的交集而掩盖遗漏。
+    """
+    left, right = ({p.qid: p for p in rows} for rows in (uncompressed_preds, compressed_preds))
+    ids, paired = set(left) | set(right), set(left) & set(right)
+    return {"memory_compression_n": len(ids), "memory_compression_paired_n": len(paired),
+            "memory_compression_coverage": len(paired) / len(ids) if ids else None,
+            "memory_compression_consistency": sum(exact_match(left[q].answer, right[q].answer) for q in paired) / len(ids) if ids else None,
+            "memory_compression_f1_retention": sum(token_f1(left[q].answer, right[q].answer) for q in paired) / len(ids) if ids else None}
+
+
+def token_reduction_pct(baseline_tokens, target_tokens):
+    """总输入加输出 Token 相对 B4/未压缩运行的降幅；负数表示开销增加。"""
+    return 100 * (baseline_tokens - target_tokens) / baseline_tokens if baseline_tokens else None
+
+
+def route_distribution(predictions):
+    """入口路由计数与快通道升级率；另列总样本升级率，避免混淆分母。"""
+    valid = {"fast_sql", "fast_doc", "harness_loop"}
+    route_rows = [(p, p.metadata.get("route") or p.metadata.get("turn_trace", {}).get("route"))
+                  for p in predictions]
+    routes = Counter(route for _, route in route_rows if route in valid)
+    fast_n = routes["fast_sql"] + routes["fast_doc"]
+    escalated = sum(bool(p.metadata.get("escalated")) for p, route in route_rows if route in valid)
+    return {"route_distribution": {name: routes[name] for name in ["fast_sql", "fast_doc", "harness_loop"]},
+            "route_n": sum(routes.values()), "escalated_n": escalated,
+            "escalation_rate": escalated / fast_n if fast_n else None,
+            "overall_escalation_rate": escalated / sum(routes.values()) if routes else None}
+
+
 def summarize(questions, predictions):
     """按 qid 对齐预测；答案对多个 gold 取最高分，各指标使用独立适用分母。"""
     by_qid = {q.qid: q for q in questions}
@@ -100,7 +160,7 @@ def summarize(questions, predictions):
                 chunk_recall.append(recall_at_k(p.retrieved_chunk_ids, q.gold_chunk_ids))
             if q.gold_doc_ids:
                 doc_recall.append(recall_at_k(p.retrieved_doc_ids, q.gold_doc_ids))
-        if q.dataset in {"hybridqa", "scholar_bench"} and "sql_exec_ok" in p.metadata:
+        if (q.dataset == "hybridqa" or q.dataset.startswith("scholar_bench")) and "sql_exec_ok" in p.metadata:
             sql.append(float(p.metadata["sql_exec_ok"]))
             first_sql.append(float(p.metadata["sql_first_pass_ok"]))
         gold_flags.append(q.is_unanswerable)
@@ -122,7 +182,10 @@ def summarize(questions, predictions):
             "latency_p95_s": percentile([p.latency_ms / 1000 for p in rows], 95),
             "avg_prompt_tokens": mean([p.prompt_tokens for p in rows]),
             "avg_completion_tokens": mean([p.completion_tokens for p in rows]),
-            "total_cost_rmb": sum(p.cost_rmb for p in rows)}
+            "total_cost_rmb": sum(p.cost_rmb for p in rows),
+            "citation_precision": citation_precision(rows), "sentence_faithfulness": sentence_faithfulness(rows),
+            **conflict_detection_f1(questions, rows), **route_distribution(rows),
+            "compression_event_count": sum(len(p.metadata.get("compression_events", [])) for p in rows)}
 
 
 def markdown_summary(summary):
@@ -138,6 +201,16 @@ def markdown_summary(summary):
         "unanswerable_n": "不可回答题数", "latency_p50_s": "P50 延迟（秒）", "latency_p95_s": "P95 延迟（秒）",
         "avg_prompt_tokens": "平均输入 Token", "avg_completion_tokens": "平均输出 Token",
         "total_cost_rmb": "总费用（元）",
+        "citation_precision": "引用准确率", "sentence_faithfulness": "句级忠实度",
+        "conflict_n": "冲突核验适用题数", "conflict_detection_precision": "冲突检测精确率",
+        "conflict_detection_recall": "冲突检测召回率", "conflict_detection_f1": "冲突检测 F1",
+        "route_distribution": "入口路由分布", "route_n": "路由题数", "escalated_n": "升级题数",
+        "escalation_rate": "快通道升级率", "overall_escalation_rate": "全部题目升级率",
+        "compression_event_count": "压缩事件数", "token_reduction_pct": "Token 降幅（%）",
+        "memory_compression_n": "压缩比较题数", "memory_compression_paired_n": "压缩配对题数",
+        "memory_compression_coverage": "压缩配对覆盖率",
+        "memory_compression_consistency": "压缩前后回答一致率",
+        "memory_compression_f1_retention": "压缩前后词项 F1 保持率",
     }
     lines = ["| 指标 | 数值 |", "| --- | ---: |"]
     for key, value in summary.items():

@@ -133,6 +133,9 @@ def m2_response(**request):
             # 压缩后仍可从已验证事实恢复 SQL 行；不读取任何外部答案。
             ledger = json.loads(message["content"].split("\n", 1)[1])
             for fact in ledger["verified_facts"]:
+                if fact["source_id"].startswith("doc:"):
+                    observations.append({"hits": [{"paper_id": fact["source_id"][4:].split("#")[0],
+                        "text": fact.get("snippet") or fact["claim"], "citation": f"[{fact['source_id']}]"}]})
                 if fact["source_id"].startswith("sql:"):
                     snippet = fact.get("snippet", "")
                     try:
@@ -168,7 +171,7 @@ def m2_response(**request):
         paper = rows[0]["paper_id"]
         directories = [r for r in observations if "sections" in r]
         windows = [r for r in observations if "chunks" in r]
-        if not directories:
+        if not directories and not windows:
             return reply(request, tool="list_paper_sections", arguments={"paper_id": paper})
         if not windows:
             matches = [s for s in directories[-1]["sections"] if s["section_path"] == section]
@@ -185,6 +188,16 @@ def m2_response(**request):
     if successful:
         if "compare their methods" in question.lower():
             explored = [r for r in observations if "papers" in r]
+            if "explore_papers" not in available:
+                # 子代理消融仍能顺序读文，不能反复调用已从工具列表删除的函数。
+                hits = [h for r in observations for h in r.get("hits", [])]
+                for row in successful[-1]["rows"]:
+                    if not any(h["paper_id"] == row["paper_id"] for h in hits):
+                        return reply(request, tool="search_docs", arguments={"query": "Explain the retrieval method.",
+                            "paper_ids": [row["paper_id"]], "section_types": ["method"], "top_k": 1})
+                findings = " ; ".join(h["text"][:320] + " " + h["citation"] for h in hits)
+                return reply(request, rows_text(successful[-1]["rows"]) + " " +
+                             successful[-1]["citation"] + " ; " + findings)
             if not explored:
                 return reply(request, tool="explore_papers", arguments={
                     "sub_question": "Explain the retrieval method and memory design.",

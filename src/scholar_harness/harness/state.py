@@ -40,7 +40,8 @@ class AgentState(BaseModel):
             source = result.get("source_id") or result.get("sql_ref")
             if source:
                 text = json.dumps(result["rows"], ensure_ascii=False)
-                facts.append({"source_id": source, "claim": text[:320], "snippet": text[:480]})
+                # SQL 行是可直接复用的结构化事实，截断 JSON 会丢失实体并破坏后续指代。
+                facts.append({"source_id": source, "claim": text[:320], "snippet": text})
         for paper in result.get("papers", []):
             for source in paper["citations"]:
                 facts.append({"source_id": source.strip("[]"), "claim": paper["findings"][:320]})
@@ -87,6 +88,9 @@ def compress_messages(messages: list[dict], state: AgentState, *, threshold_toke
     prefix = [m for m in messages[:prefix_end] if not m.get("content", "").startswith("Working Memory Ledger\n")]
     ledger = {key: value for key, value in state.model_dump().items()
               if key in {"verified_facts", "pending_subgoals", "query_history", "conflict_notes"}}
+    # 首轮实体和追问顺序是指代消解所需的证据，不能随冷工具观测一起丢弃。
+    ledger["turn_history"] = [dict(question=h["question"], answer=h["answer"][:320])
+                              for h in state.turn_history]
     summary = {"role": "user", "content": "Working Memory Ledger\n" + json.dumps(ledger, ensure_ascii=False)}
     compact = prefix + [summary] + messages[cut:]
     after = estimate_messages_tokens(compact)

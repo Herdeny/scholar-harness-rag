@@ -24,6 +24,7 @@ baselines:
     memory_compression: true
     hooks: true
     sentence_verifier: true
+    crag: true
 ablations:
   - {baseline: B5, disable: router}
   - {baseline: B5, disable: rerank}
@@ -31,6 +32,7 @@ ablations:
   - {baseline: B5, disable: subagents}
   - {baseline: B5, disable: memory_compression}
   - {baseline: B5, disable: sentence_verifier}
+  - {baseline: B5, disable: crag}
 metrics:
   - exact_match
   - token_f1

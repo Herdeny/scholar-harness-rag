@@ -17,15 +17,23 @@ from scholar_harness.baselines import (
     B2PureTextToSQL,
     B3FixedPipelineRAG,
     B4DynamicHarnessRAG,
+    B5FullScholarHarness,
 )
 from scholar_harness.config import load_config
 from scholar_harness.contracts import EvalQuestion
 from scholar_harness.db import ReadOnlySQLiteRunner
+from scholar_harness.harness.state import AgentState
 from scholar_harness.harness.trace import TurnTrace
 from scholar_harness.llm import UnifiedLLMClient
 from scholar_harness.retrieval import BGEM3Encoder, BGEReranker
 
 DEV_SPLITS = {"hybridqa": "dev_tune", "qasper": "dev_30", "scholar_bench": "dev_smoke_20"}
+BOUNDARY_SPLITS = {"scholar_bench_multi_turn": "multi_turn_32",
+                   "scholar_bench_conflict": "conflict_30",
+                   "scholar_bench_unanswerable": "unanswerable_40"}
+ABLATIONS = {"router": "enable_router", "sentence_verifier": "enable_verifier",
+             "memory_compression": "enable_compression", "subagents": "enable_subagent",
+             "crag": "enable_crag"}
 
 
 def default_data_dir():
@@ -60,13 +68,27 @@ def run_evaluation(questions, system, output_dir, *, manifest):
     done = {p.qid for p in predictions}
     if len({q.qid for q in questions}) != len(questions):
         raise ValueError("Question IDs must be unique")
+    # 按已提交预测恢复各会话的账本；续跑不能跳过历史后把追问当作独立题。
+    by_qid = {q.qid: q for q in questions}
+    states = {}
+    for pred in predictions:
+        question = by_qid.get(pred.qid)
+        sid = question.metadata.get("session_id") if question else None
+        if sid and "agent_state" in pred.metadata:
+            states[sid] = AgentState.model_validate(pred.metadata["agent_state"])
     with (output_dir / "predictions.jsonl").open("a", encoding="utf-8") as pred_file, (
             output_dir / "traces.jsonl").open("a", encoding="utf-8") as trace_file:
         for question in questions:
             # 以预测检查点中的 qid 为准，续跑不重复检索、生成或计费。
             if question.qid in done:
                 continue
-            result = system.predict(question)
+            sid = question.metadata.get("session_id")
+            if sid and isinstance(system, B4DynamicHarnessRAG):
+                state = states.setdefault(sid, AgentState(question=question.question))
+                result = system.run(question, state=state)[0]
+                result.metadata["agent_state"] = state.model_dump(mode="json")
+            else:
+                result = system.predict(question)
             attach_turn_trace(question, result)
             # 先写轨迹再提交预测；中途退出时可从预测内的轨迹副本恢复。
             append_jsonl(trace_file, prediction_trace(result))
@@ -81,10 +103,10 @@ def run_evaluation(questions, system, output_dir, *, manifest):
 
 
 def parse_args(argv=None):
-    """解析 B1 到 B4、开发集切分、模型后端和输出目录参数。"""
+    """解析五条基线、边界集、核心消融、模型后端与输出目录。"""
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--system", choices=["b1", "b2", "b3", "b4"], required=True)
-    parser.add_argument("--dataset", choices=list(DEV_SPLITS), required=True)
+    parser.add_argument("--system", choices=["b1", "b2", "b3", "b4", "b5"], required=True)
+    parser.add_argument("--dataset", choices=[*DEV_SPLITS, *BOUNDARY_SPLITS], required=True)
     parser.add_argument("--split", help="JSONL filename stem; defaults to the dataset dev split")
     parser.add_argument("--limit", type=int)
     parser.add_argument("--provider", choices=["local_vllm", "deepseek_api", "mock"], default="mock")
@@ -93,6 +115,9 @@ def parse_args(argv=None):
     parser.add_argument("--config", type=Path, default=Path("configs/default.yaml"))
     parser.add_argument("--table-scope", choices=["auto", "oracle_table"], default="auto")
     parser.add_argument("--syntax-retry", action="store_true", help="Non-strict B2: track one SQL error repair separately")
+    parser.add_argument("--ablation", choices=list(ABLATIONS), action="append", default=[])
+    for name in ["router", "verifier", "compression", "subagent", "crag"]:
+        parser.add_argument(f"--no-{name}", action="store_true")
     return parser.parse_args(argv)
 
 
@@ -103,15 +128,23 @@ def main(argv=None, *, encoder=None, reranker=None):
         raise ValueError("--limit must be positive")
     if args.system == "b2" and args.dataset == "qasper":
         raise ValueError("QASPER has no SQLite database; B2 is not applicable")
-    split = args.split or DEV_SPLITS[args.dataset]
-    directory = args.data_dir / args.dataset
-    source = directory / f"{split}.jsonl"
+    toggles = {f"enable_{name}": not getattr(args, f"no_{name}") for name in
+               ["router", "verifier", "compression", "subagent", "crag"]}
+    toggles.update({ABLATIONS[name]: False for name in args.ablation})
+    if args.system != "b5" and (args.ablation or not all(toggles.values())):
+        raise ValueError("Ablation flags require --system b5")
+    split = args.split or {**DEV_SPLITS, **BOUNDARY_SPLITS}[args.dataset]
+    dataset = "scholar_bench" if args.dataset in BOUNDARY_SPLITS else args.dataset
+    directory = args.data_dir / dataset
+    source = directory / ("boundary" if args.dataset in BOUNDARY_SPLITS else "") / f"{split}.jsonl"
     questions = [EvalQuestion.model_validate_json(line) for line in source.read_text(encoding="utf-8").splitlines() if line.strip()]
     questions = questions[:args.limit]
     config = load_config(args.config)
     # B3/B4 mock 需要理解固定阶段和工具协议，仍只读取模型可见的输入。
     from eval.m2_mock import m2_response
-    handler = m2_response if args.system in {"b3", "b4"} else mock_response
+    from eval.m3_mock import m3_response
+    handler = m3_response if args.system == "b5" or args.dataset in BOUNDARY_SPLITS else (
+        m2_response if args.system in {"b3", "b4"} else mock_response)
     client = UnifiedLLMClient(args.provider, config=config,
                               mock_handler=handler if args.provider == "mock" else None)
     run_id = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
@@ -121,7 +154,7 @@ def main(argv=None, *, encoder=None, reranker=None):
         system = B1NaiveVectorRAG.from_data(directory, client, encoder=encoder)
         corpus = directory / "flattened_chunks.jsonl"
     elif args.system == "b2":
-        corpus = directory / f"{args.dataset}.sqlite"
+        corpus = directory / f"{dataset}.sqlite"
         runner = ReadOnlySQLiteRunner(corpus, max_rows=config.harness.sql_max_rows,
                                       timeout_sec=config.harness.sql_timeout_sec)
         system = B2PureTextToSQL(runner, client, table_scope=args.table_scope,
@@ -131,21 +164,25 @@ def main(argv=None, *, encoder=None, reranker=None):
             device=config.retrieval.embedding_device)
         reranker = reranker or BGEReranker(config.retrieval.rerank_model,
             device=config.retrieval.rerank_device)
-        baseline = B3FixedPipelineRAG if args.system == "b3" else B4DynamicHarnessRAG
-        system = baseline.from_data(directory, client, encoder=encoder, reranker=reranker)
+        baseline = {"b3": B3FixedPipelineRAG, "b4": B4DynamicHarnessRAG, "b5": B5FullScholarHarness}[args.system]
+        system = baseline.from_data(directory, client, encoder=encoder, reranker=reranker,
+                                    **(toggles if args.system == "b5" else {}))
         corpus = directory / ("flattened_chunks.jsonl" if args.system == "b3" else "chunks.jsonl")
     manifest = {"system": args.system, "dataset": args.dataset, "split": split,
                 "provider": client.provider, "model": client.model,
                 "source_sha256": hashlib.sha256(source.read_bytes()).hexdigest(),
                 "corpus_sha256": hashlib.sha256(corpus.read_bytes()).hexdigest(),
                 "table_scope": args.table_scope, "syntax_retry": args.syntax_retry,
+                "ablations": args.ablation,
+                "toggles": {name: getattr(args, f"no_{name}") for name in
+                            ["router", "verifier", "compression", "subagent", "crag"]},
                 "llm_temperature": config.llm.temperature, "embedding_model": config.retrieval.embedding_model,
                 "rerank_model": config.retrieval.rerank_model,
                 "retrieval_config": config.retrieval.model_dump(),
                 "harness_config": config.harness.model_dump(),
-                "sql_sha256": hashlib.sha256((directory / f"{args.dataset}.sqlite").read_bytes()).hexdigest()
-                    if args.system == "b4" and (directory / f"{args.dataset}.sqlite").exists() else None,
-                "mock_version": 2}
+                "sql_sha256": hashlib.sha256((directory / f"{dataset}.sqlite").read_bytes()).hexdigest()
+                    if args.system in {"b4", "b5"} and (directory / f"{dataset}.sqlite").exists() else None,
+                "mock_version": 3}
     summary = run_evaluation(questions, system, output, manifest=manifest)
     print(markdown_summary(summary))
     return summary
