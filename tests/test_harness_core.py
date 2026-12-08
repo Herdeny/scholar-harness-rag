@@ -436,7 +436,86 @@ def test_harness_prompt_explains_available_sources_and_concise_answers(tmp_path,
     assert all(tool in prompt for tool in ["search_docs", "grep_docs", "list_paper_sections",
                                           "read_doc_window", "explore_papers"])
     assert "准确数字、实体名称或简短短语" in prompt and "只输出 UNANSWERABLE" in prompt
+    assert "必须先调用合适的检索或 SQL 工具取证，不得直接拒答" in prompt
+    assert "并列列出双方数值、各自口径或实验设置及引用，不要输出 UNANSWERABLE" in prompt
+    assert "只有取证后确认仍然证据不足时" in prompt
     assert pred.is_unanswerable and pred.cost_rmb == 0.0
+
+
+@pytest.mark.parametrize("abstention", ["UNANSWERABLE", " [doc:p0#c0] unanswerable\n\n缺少证据。"])
+def test_empty_abstention_nudge_recovers_tool_evidence_and_answer(tmp_path, abstention):
+    """首次零证据拒答只补一次取证提醒，模型随后检索并输出可追溯答案。"""
+    requests = []
+
+    def handler(**request):
+        requests.append(deepcopy(request))
+        if len(requests) == 1:
+            return response(abstention)
+        if len(requests) == 2:
+            assert request["messages"][-2] == {"role": "assistant", "content": abstention}
+            nudge = request["messages"][-1]
+            assert nudge["role"] == "user"
+            assert all(text in nudge["content"] for text in ["先调用", "search_docs", "inspect_schema"])
+            return response(calls=[call("search_docs", {"query": "方法"})])
+        assert len(requests) == 3 and request["messages"][-1]["role"] == "tool"
+        return response("分层记忆 [doc:p1#c1]")
+
+    box = FakeToolbox()
+    pred, trace = DynamicHarnessRunner(client(tmp_path, handler=handler), box).run("方法？")
+    assert pred.answer == "分层记忆 [doc:p1#c1]" and not pred.is_unanswerable
+    assert box.calls == [("search_docs", {"query": "方法"})] and trace.tool_steps == 1
+    assert [fact.source_id for fact in trace.verified_facts] == ["doc:p1#c1"]
+    assert len(requests) == 3 and trace.prompt_tokens == 300 and trace.completion_tokens == 60
+    assert pred.cost_rmb == 0.0
+
+
+def test_empty_abstention_nudge_stops_after_one_retry_per_turn(tmp_path):
+    """提醒后仍拒答即正常结束；下一轮重新获得一次提醒机会。"""
+    requests = []
+
+    def handler(**request):
+        requests.append(deepcopy(request))
+        assert len(request["messages"]) <= 4
+        return response("UNANSWERABLE")
+
+    box = FakeToolbox()
+    runner = DynamicHarnessRunner(client(tmp_path, handler=handler), box)
+    for index, question in enumerate(["第一问", "第二问"], 1):
+        pred, trace = runner.run(question)
+        assert pred.answer == "UNANSWERABLE" and pred.is_unanswerable
+        assert len(requests) == index * 2 and len(requests[-1]["messages"]) == 4
+        assert trace.tool_steps == 0 and trace.verified_facts == []
+        assert [step.kind for step in trace.steps] == ["llm", "llm"]
+        assert trace.prompt_tokens == 200 and trace.completion_tokens == 40
+    assert box.calls == []
+
+
+@pytest.mark.parametrize("context", ["supplied_evidence", "fast_path", "memory", "tool_count"])
+def test_existing_evidence_or_tool_attempt_skips_empty_abstention_nudge(tmp_path, context):
+    """已有外部观测、轮间事实或工具计数时直接接受拒答，不要求重复取证。"""
+    state = AgentState(question="问题")
+    initial_trace = TurnTrace(qid="q", question=state.question)
+    if context == "memory":
+        state.verified_facts.append(VerifiedFact(source_id="doc:p1#c1", claim="已有事实"))
+    elif context == "tool_count":
+        initial_trace.tool_steps = 1
+    else:
+        # 工具观测不写入账本且工具计数为零，单独验证 trace 中 tool 步骤的排除条件。
+        initial_trace.add_step("tool", tool_name="supplied_evidence" if context == "supplied_evidence"
+                               else "search_docs", result_summary={"hits": []})
+    requests = []
+
+    def handler(**request):
+        requests.append(deepcopy(request))
+        assert len(requests) == 1
+        return response("UNANSWERABLE")
+
+    box = FakeToolbox()
+    pred, trace = DynamicHarnessRunner(client(tmp_path, handler=handler), box).run(
+        state.question, state=state, initial_trace=initial_trace)
+    assert pred.answer == "UNANSWERABLE" and pred.is_unanswerable
+    assert len(requests) == 1 and box.calls == []
+    assert len([step for step in trace.steps if step.kind == "llm"]) == 1
 
 
 @pytest.mark.parametrize("route", ["fast_sql", "fast_doc"])
