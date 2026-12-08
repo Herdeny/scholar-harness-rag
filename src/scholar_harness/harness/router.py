@@ -11,6 +11,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from scholar_harness.answers import is_unanswerable_text
 from scholar_harness.harness.state import AgentState
 from scholar_harness.harness.subagent import bounded_chat
 from scholar_harness.harness.trace import StepTrace
@@ -142,6 +143,11 @@ class ComplexityRouter:
                         bounded_chat(client, messages, None, max_question_tokens -
                                      output.prompt_tokens - output.completion_tokens))
             if response is None:
+                # 没有发出请求时用量确实为零；显式记录预检原因并保留给 B5 慢循环。
+                decision.escalation_reason = f"{decision.route} 剩余 Token 不足以容纳输入，交由 harness_loop 收敛"
+                output.steps.append(StepTrace(step_index=len(output.steps), kind="hook_block",
+                    stage=decision.route, result_summary={"blocked_by": "token_budget",
+                    "reason": decision.escalation_reason}).model_dump(mode="json"))
                 return ""
             output.prompt_tokens += response.usage.prompt_tokens
             output.completion_tokens += response.usage.completion_tokens
@@ -166,22 +172,25 @@ class ComplexityRouter:
             schema = dispatch("inspect_schema", {"keyword": question, "limit": 5})
             sql = chat("根据结构只生成一条 SQLite 只读 SELECT 或 WITH ... SELECT；不要解释。", schema)
             if not sql:
-                return escalate("fast_sql 无剩余 Token 生成查询，交由 harness_loop 收敛")
+                return escalate(decision.escalation_reason or "fast_sql 未生成查询，交由 harness_loop 收敛")
             result = dispatch("query_sql", {"sql": sql})
             if not result.get("ok") or not result.get("rows"):
                 return escalate("fast_sql 查询报错或返回空结果，自动升级至 harness_loop")
             citation = f"[{result['source_id']}]"
-            instruction = f"仅依据 SQL 结果简洁回答，每条事实引用 {citation}。证据不足只输出 UNANSWERABLE。"
+            instruction = ("仅依据 SQL 结果，只输出简短最终答案（准确数字、实体名称或简短短语），"
+                           f"随后附引用 {citation}，不要铺垫或冗长解释。证据不足时只输出 UNANSWERABLE。")
         else:
             result = dispatch("search_docs", {"query": question, "top_k": 5})
             hits = result.get("hits", [])
             if (result.get("low_confidence_signal") or not hits
                     or (hits[0].get("rerank_score") or 0.0) < self.fast_doc_min_score):
                 return escalate("fast_doc 检索低置信或最高精排分低于阈值，自动升级至 harness_loop")
-            instruction = ("仅依据文档证据简洁回答，每条事实引用命中的 [doc:<chunk_id>]，"
-                           "优先沿用工具给出的 citation。证据不足只输出 UNANSWERABLE。")
+            instruction = ("仅依据文档证据，只输出简短最终答案（准确数字、实体名称或简短短语），"
+                           "随后附命中的 [doc:<chunk_id>] 引用，优先沿用工具给出的 citation，"
+                           "不要铺垫或冗长解释。证据不足时只输出 UNANSWERABLE。")
         output.answer = chat(instruction, result)
-        if not output.answer or output.answer.upper().startswith("UNANSWERABLE"):
-            return escalate(f"{decision.route} 草稿为空或证据不足，自动升级至 harness_loop")
+        if not output.answer or is_unanswerable_text(output.answer):
+            return escalate(decision.escalation_reason or
+                            f"{decision.route} 草稿为空或证据不足，自动升级至 harness_loop")
         output.succeeded = True
         return output

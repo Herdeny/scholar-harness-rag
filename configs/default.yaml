@@ -42,8 +42,8 @@ retrieval:
 harness:
   max_tool_steps: 12
   max_subagents: 3
-  max_question_tokens: 16000
-  compression_threshold_tokens: 10000
+  max_question_tokens: 32000
+  compression_threshold_tokens: 12000
   recent_observation_turns: 1
   loop_repeat_limit: 3
   sql_max_rows: 200

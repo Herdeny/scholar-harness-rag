@@ -126,3 +126,26 @@ def test_nonexistent_database_rejected_without_creation(tmp_path):
     with pytest.raises(FileNotFoundError):
         ReadOnlySQLiteRunner(path)
     assert not path.exists()
+
+
+@pytest.mark.parametrize("max_chars", [120, 8])
+def test_schema_truncates_only_long_sample_strings(tmp_path, max_chars):
+    """长摘要仅在结构样例中缩短，真实查询及字段类型、DDL 都不受影响。"""
+    path = tmp_path / "long.sqlite3"
+    long_text = "科研摘要" * 500
+    exact_text = "a" * max_chars
+    with sqlite3.connect(path) as conn:
+        conn.execute("CREATE TABLE papers (abstract TEXT, title TEXT, score REAL, missing TEXT, exact TEXT)")
+        conn.execute("INSERT INTO papers VALUES (?, 'RAG', 91.5, NULL, ?)", (long_text, exact_text))
+    runner = ReadOnlySQLiteRunner(path)
+    schema = (runner.inspect_schema()[0] if max_chars == 120 else
+              runner.inspect_schema(max_cell_chars=max_chars)[0])
+    assert schema.sample_rows == [{"abstract": long_text[:max_chars] + "...", "title": "RAG",
+                                   "score": 91.5, "missing": None, "exact": exact_text}]
+    assert [(c.name, c.type) for c in schema.columns] == [
+        ("abstract", "TEXT"), ("title", "TEXT"), ("score", "REAL"), ("missing", "TEXT"), ("exact", "TEXT")]
+    assert "abstract TEXT" in schema.create_sql and schema.row_count == 1
+    assert runner.query_sql("SELECT abstract FROM papers").rows == [{"abstract": long_text}]
+    error = runner.query_sql("SELECT absent FROM papers")
+    assert error.schema_context[0].sample_rows[0]["abstract"] == long_text[:120] + "..."
+    assert runner.inspect_schema(sample_rows=0)[0].sample_rows == []

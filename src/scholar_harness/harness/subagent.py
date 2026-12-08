@@ -6,8 +6,7 @@ import json
 import re
 from time import perf_counter
 
-from scholar_harness.harness.state import AgentState
-from scholar_harness.llm.pricing import estimate_input_tokens
+from scholar_harness.harness.state import AgentState, estimate_messages_tokens
 
 DOC_TOOLS = {"search_docs", "grep_docs", "list_paper_sections", "read_doc_window"}
 
@@ -37,11 +36,10 @@ def parse_tool_calls(response) -> list[dict]:
 
 def bounded_chat(client, messages, tools, remaining_tokens):
     """为输入和输出预留单题 Token 额度；额度不足时不再请求模型。"""
-    # 与 UnifiedLLMClient 的缺失 usage 估计一致，包含 schema 和请求封装开销。
-    fields = {"model": client.model, "temperature": client.config.llm.temperature, "max_tokens": 512}
+    # 预算预检与记忆压缩统一按 UTF-8 字节数 / 3 估算，工具定义单独计入。
+    input_tokens = estimate_messages_tokens(messages)
     if tools is not None:
-        fields["tools"] = tools
-    input_tokens = estimate_input_tokens(messages, **fields)
+        input_tokens += len(json.dumps(tools, ensure_ascii=False).encode("utf-8")) // 3
     available = remaining_tokens - input_tokens
     if available <= 0:
         return None
@@ -52,7 +50,7 @@ class ReadOnlySubagentRunner:
     """每篇论文独立小循环，禁止 SQL 和递归子代理，不修改主代理消息。"""
 
     def __init__(self, client, toolbox, *, max_workers: int = 3, max_steps_per_paper: int = 4,
-                 max_question_tokens: int = 16000):
+                 max_question_tokens: int = 32000):
         self.client, self.toolbox = client, toolbox
         self.max_workers, self.max_steps_per_paper = max_workers, max_steps_per_paper
         self.max_question_tokens = max_question_tokens

@@ -27,11 +27,15 @@ def cache_is_complete(path):
 
 
 def resolve_model_path(model_name):
-    """本地目录、HF 离线缓存、ModelScope 缓存/下载、HF 镜像依次解析权重。"""
-    from huggingface_hub import snapshot_download
-
+    """先查本地目录与 ModelScope 磁盘缓存，再查 HF 缓存并按镜像顺序下载。"""
     if Path(model_name).is_dir():
         return str(Path(model_name).resolve())
+    # 直接检查磁盘，离线缓存可在未安装 ModelScope SDK 的虚拟环境中复用。
+    cached = Path.home() / ".cache/modelscope/hub/models" / model_name
+    if cache_is_complete(cached):
+        return str(cached)
+    from huggingface_hub import snapshot_download
+
     try:
         path = snapshot_download(model_name, local_files_only=True)
         if cache_is_complete(path):
@@ -93,7 +97,8 @@ def create_app(model, tokenizer, *, model_name=MODEL, device="cuda:0"):
     def completions(request: dict):
         if request.get("stream"):
             raise HTTPException(400, "当前本地服务仅支持非流式响应")
-        if request.get("model", model_name) != model_name:
+        # 单模型服务兼容完整路径、目录名及默认 Qwen 别名，统一落到已加载权重。
+        if request.get("model", model_name) not in {model_name, Path(model_name).name, MODEL}:
             raise HTTPException(404, "模型未加载")
         messages = [dict(message) for message in request["messages"]]
         # Qwen 模板要求历史工具参数为对象；统一客户端传来的参数则是 JSON 字符串。

@@ -184,6 +184,32 @@ def test_model_resolution_prefers_existing_directory(tmp_path):
     assert resolve_model_path(str(tmp_path)) == str(tmp_path)
 
 
+def test_modelscope_disk_cache_resolves_without_sdk_or_download(tmp_path, monkeypatch):
+    """完整 ModelScope 磁盘缓存无需导入下载 SDK，离线虚拟环境也能启动。"""
+    import sys
+
+    monkeypatch.setattr("pathlib.Path.home", lambda: tmp_path)
+    path = tmp_path / ".cache/modelscope/hub/models" / MODEL
+    path.mkdir(parents=True)
+    for name in ["config.json", "tokenizer_config.json", "tokenizer.json", "model.safetensors"]:
+        (path / name).write_text("{}")
+    monkeypatch.setitem(sys.modules, "modelscope", None)
+    monkeypatch.setitem(sys.modules, "huggingface_hub", None)
+    assert resolve_model_path(MODEL) == str(path)
+
+
+def test_local_model_path_accepts_name_and_qwen_alias():
+    """请求别名都使用同一份已加载模型，未知模型名仍然返回明确 404。"""
+    path = "/offline/models/Qwen2.5-7B-Instruct"
+    with TestClient(create_app(TinyModel(), TinyTokenizer(), model_name=path, device="cpu")) as client:
+        for alias in [path, "Qwen2.5-7B-Instruct", MODEL]:
+            result = client.post("/v1/chat/completions", json={"model": alias,
+                "messages": [{"role": "user", "content": "你好"}]})
+            assert result.status_code == 200 and result.json()["model"] == path
+        assert client.post("/v1/chat/completions", json={"model": "unknown-model",
+            "messages": []}).status_code == 404
+
+
 def test_incomplete_download_is_not_treated_as_cached_weights(tmp_path):
     """目录与分片索引存在仍不算下载完成，防止中断续传时直接加载残缺权重。"""
     for name in ["config.json", "tokenizer_config.json", "tokenizer.json"]:

@@ -3,6 +3,7 @@
 import re
 from time import perf_counter
 
+from scholar_harness.answers import is_unanswerable_text
 from scholar_harness.contracts import EvalPrediction
 
 
@@ -21,7 +22,7 @@ def prediction(question, client, baseline, answer, start, responses, trace, **fi
     """累计本题所有生成调用的 Token、实际成本与端到端耗时，返回 EvalPrediction。"""
     return EvalPrediction(
         qid=question.qid, baseline=baseline, provider=client.provider, model=client.model,
-        answer=answer, is_unanswerable=answer.strip().upper() == "UNANSWERABLE",
+        answer=answer, is_unanswerable=is_unanswerable_text(answer),
         citations=re.findall(r"\[(?:doc|sql):[^\]]+\]", answer),
         latency_ms=(perf_counter() - start) * 1000,
         prompt_tokens=sum(r.usage.prompt_tokens for r in responses),

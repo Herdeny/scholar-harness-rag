@@ -7,6 +7,7 @@ from eval.metrics import (
     citation_precision,
     conflict_detection_f1,
     exact_match,
+    is_unanswerable_text,
     markdown_summary,
     normalize_answer,
     numeric_match,
@@ -124,3 +125,26 @@ def test_m3_verifier_and_conflict_metrics_have_independent_denominators():
     assert score["conflict_n"] == 3 and score["conflict_detection_precision"] == 0.5
     assert score["conflict_detection_recall"] == score["conflict_detection_f1"] == 0.5
     assert conflict_detection_f1([], ps)["conflict_detection_f1"] is None
+
+
+@pytest.mark.parametrize("answer,expected", [
+    ("UNANSWERABLE", True), ("  unanswerable\n\n原因说明：缺少证据。", True),
+    ("[doc:p#c] \nUnanswerable: insufficient evidence [sql:q1]", True),
+    ("[controlled:c1] UNANSWERABLE。", True), ("UNANSWERABLEish", False),
+    ("UNANSWERABLE_extra", False), ("The answer is UNANSWERABLE", False), ("", False),
+])
+def test_unanswerable_prefix_has_word_boundary(answer, expected):
+    """真实模型的拒答说明可评分，但普通答案提及拒答词不能误判。"""
+    assert is_unanswerable_text(answer) is expected
+
+
+def test_summary_scores_explained_abstentions_only_for_unanswerable_gold():
+    questions = [EvalQuestion(qid=str(i), dataset="scholar_bench", split="dev",
+        question="?", gold_answers=["42"], is_unanswerable=i == 0) for i in range(3)]
+    predictions = [EvalPrediction(qid=str(i), answer=answer) for i, answer in enumerate([
+        " [doc:p#c] unanswerable\n\n原因说明：缺少实验条件。", "UNANSWERABLE: missing evidence", "42 [sql:q1]"])]
+    summary = summarize(questions, predictions)
+    assert summary["exact_match"] == summary["token_f1"] == pytest.approx(2 / 3)
+    assert summary["abstention_f1"] == summary["abstention_accuracy"] == pytest.approx(2 / 3)
+    single = summarize(questions[:1], predictions[:1])
+    assert single["exact_match"] == single["token_f1"] == single["abstention_f1"] == 1.0

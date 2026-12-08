@@ -84,8 +84,9 @@ class ReadOnlySQLiteRunner:
         finally:
             conn.close()
 
-    def inspect_schema(self, table_names: list[str] | None = None, sample_rows: int = 2) -> list[SQLTableSchema]:
-        """读取指定表或所有用户表的列、总行数、建表 SQL 与有上限的样例行。"""
+    def inspect_schema(self, table_names: list[str] | None = None, sample_rows: int = 2,
+                       max_cell_chars: int = 120) -> list[SQLTableSchema]:
+        """读取表结构与样例；长文本只保留格式示例，避免摘要或正文挤占模型上下文。"""
         schemas = []
         with self._connect() as conn:
             tables = conn.execute("SELECT name, sql FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name").fetchall()
@@ -97,9 +98,13 @@ class ReadOnlySQLiteRunner:
                                          primary_key=bool(c["pk"]), default_value=c["dflt_value"])
                            for c in conn.execute(f"PRAGMA table_info({_quote(name)})")]
                 samples = conn.execute(f"SELECT * FROM {_quote(name)} LIMIT ?", (min(max(sample_rows, 0), self.max_rows),)).fetchall()
+                # 仅缩短样例中的长字符串；列定义、数值、空值和实际查询结果保持原样。
+                sample_dicts = [{key: value[:max_cell_chars] + "..."
+                                 if isinstance(value, str) and len(value) > max_cell_chars else value
+                                 for key, value in dict(row).items()} for row in samples]
                 count = conn.execute(f"SELECT COUNT(*) FROM {_quote(name)}").fetchone()[0]
                 schemas.append(SQLTableSchema(table_name=name, columns=columns, row_count=count,
-                                               create_sql=table["sql"] or "", sample_rows=[dict(r) for r in samples]))
+                                               create_sql=table["sql"] or "", sample_rows=sample_dicts))
         return schemas
 
     def _context(self, sql: str) -> list[SQLTableSchema]:

@@ -40,8 +40,8 @@ class HarnessConfig(BaseModel):
     """工具循环与只读 SQL 的运行参数，供后续 Harness 和基线复用。"""
     max_tool_steps: int = 12
     max_subagents: int = 3
-    max_question_tokens: int = 16000
-    compression_threshold_tokens: int = 10000
+    max_question_tokens: int = 32000
+    compression_threshold_tokens: int = 12000
     recent_observation_turns: int = 1
     loop_repeat_limit: int = 3
     sql_max_rows: int = 200

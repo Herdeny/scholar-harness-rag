@@ -5,6 +5,7 @@ import json
 import subprocess
 import sys
 import threading
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -49,7 +50,7 @@ class FakeToolbox:
         self.calls, self.reset_count = [], 0
         self.handler = handler
 
-    def reset_turn(self):
+    def reset_turn(self, **kwargs):
         self.reset_count += 1
 
     def openai_tool_schemas(self, doc_only=False):
@@ -313,3 +314,141 @@ def test_explicit_session_memory_and_independent_eval_questions(tmp_path):
     fresh = DynamicHarnessRunner(llm, FakeToolbox())
     _, independent = fresh.run("独立问题")
     assert independent.turn_index == 0 and independent.verified_facts == []
+
+
+@pytest.mark.parametrize("tools", [None, [{"description": "English schema " * 100, "name": "query_sql"}]])
+def test_bounded_chat_estimates_messages_and_tools_without_byte_overcount(tools):
+    """长英文/JSON 输入仍可调用；额度恰好耗尽时不调用，输出只使用剩余额度。"""
+    from scholar_harness.harness.subagent import bounded_chat
+
+    calls = []
+    llm = SimpleNamespace(chat=lambda messages, **kwargs: calls.append(kwargs) or "answer")
+    messages = [{"role": "user", "content": "English evidence " * 1000 + "科研"}]
+    estimated = estimate_messages_tokens(messages)
+    if tools is not None:
+        estimated += len(json.dumps(tools, ensure_ascii=False).encode("utf-8")) // 3
+    # 旧的一字节一 Token 估算会错误拒绝这个本可容纳输入与输出的请求。
+    assert estimated + 1000 < len(json.dumps(messages).encode("utf-8"))
+    assert bounded_chat(llm, messages, tools, estimated + 1000) == "answer"
+    assert calls[-1] == {"tools": tools, "max_tokens": 512}
+    assert bounded_chat(llm, messages, tools, estimated + 7) == "answer"
+    assert calls[-1]["max_tokens"] == 7
+    assert bounded_chat(llm, messages, tools, estimated) is None
+    assert len(calls) == 2
+
+
+def test_harness_default_headroom_matches_yaml_and_python_config():
+    """直接构造与配置驱动的主循环使用相同预算和压缩水位。"""
+    from scholar_harness.config import HarnessConfig, load_config
+
+    for config in [HarnessConfig(), load_config("configs/default.yaml").harness]:
+        assert config.max_question_tokens == 32000 and config.compression_threshold_tokens == 12000
+    runner = DynamicHarnessRunner(None, FakeToolbox())
+    assert runner.max_question_tokens == runner.subagent.max_question_tokens == 32000
+    assert runner.compression_threshold_tokens == 12000
+
+
+@pytest.mark.parametrize("has_sql", [True, False])
+def test_harness_prompt_explains_available_sources_and_concise_answers(tmp_path, has_sql):
+    """只读库可用时明确 SQL 分工；文档工具与拒答输出约定在两条路径一致。"""
+    requests = []
+
+    def handler(**request):
+        requests.append(request)
+        return response("UNANSWERABLE\n\n缺少证据。")
+
+    box = FakeToolbox()
+    box.has_sql = has_sql
+    pred = DynamicHarnessRunner(client(tmp_path, handler=handler), box).predict("问题")
+    prompt = requests[0]["messages"][0]["content"]
+    assert ("只读 SQLite 数据库" in prompt) is has_sql
+    assert ("inspect_schema 与 query_sql" in prompt) is has_sql
+    assert all(tool in prompt for tool in ["search_docs", "grep_docs", "list_paper_sections",
+                                          "read_doc_window", "explore_papers"])
+    assert "准确数字、实体名称或简短短语" in prompt and "只输出 UNANSWERABLE" in prompt
+    assert pred.is_unanswerable and pred.cost_rmb == 0.0
+
+
+@pytest.mark.parametrize("route", ["fast_sql", "fast_doc"])
+def test_b5_records_fast_path_token_rejection_before_escalation(tmp_path, route):
+    """快通道未请求模型时保留明确原因，B5 升级后仍然共享同一题额度。"""
+    from scholar_harness.baselines import B5FullScholarHarness
+    from scholar_harness.harness.router import ComplexityRouter, RouteDecision
+
+    decision = RouteDecision(route=route, reason="测试指定路径", confidence=1)
+    router = ComplexityRouter()
+    router.classify = lambda *args, **kwargs: decision
+    system = B5FullScholarHarness(client(tmp_path, handler=lambda **kwargs: pytest.fail("不应调用模型")),
+        FakeToolbox(), router=router, enable_verifier=False, max_question_tokens=1)
+    pred = system.predict("问题")
+    assert pred.is_unanswerable and pred.cost_rmb == 0.0
+    assert pred.prompt_tokens == pred.completion_tokens == 0
+    assert pred.metadata["escalated"] and pred.metadata["final_route"] == "harness_loop"
+    assert "剩余 Token 不足" in pred.metadata["route_decision"]["escalation_reason"]
+    block = next(step for step in pred.metadata["trace"] if step["kind"] == "hook_block")
+    assert block["result_summary"]["blocked_by"] == "token_budget"
+
+
+@pytest.mark.parametrize("route", ["fast_sql", "fast_doc"])
+def test_fast_path_final_prompt_requires_concise_answer(tmp_path, route):
+    """两类快通道的最终生成约定相同；SQL 生成阶段仍然只生成查询。"""
+    from scholar_harness.harness.router import ComplexityRouter, RouteDecision
+
+    requests = []
+
+    def handler(**request):
+        requests.append(request)
+        return response("SELECT 42" if route == "fast_sql" and len(requests) == 1 else "42 [sql:q1]")
+
+    state = AgentState(question="问题")
+    result = ComplexityRouter().execute_fast_path(state.question, FakeToolbox(),
+        client(tmp_path, handler=handler), state,
+        RouteDecision(route=route, reason="测试", confidence=1), max_question_tokens=32000)
+    assert result.succeeded and result.cost_rmb == 0.0
+    prompt = requests[-1]["messages"][0]["content"]
+    assert "准确数字、实体名称或简短短语" in prompt and "只输出 UNANSWERABLE" in prompt
+
+
+def test_fast_sql_synthesis_budget_rejection_keeps_usage_and_evidence(tmp_path):
+    """SQL 生成成功但结果过长时，合成阶段记录预算原因，不丢失已用 Token 或证据。"""
+    from scholar_harness.harness.router import ComplexityRouter, RouteDecision
+
+    def dispatch(name, args):
+        if name == "inspect_schema":
+            return {"tables": [{"table_name": "papers", "columns": [{"name": "notes"}]}]}
+        return {"ok": True, "rows": [{"notes": "x" * 6000}], "source_id": "sql:q1"}
+
+    llm = client(tmp_path, [response("SELECT notes FROM papers")])
+    state = AgentState(question="查询")
+    result = ComplexityRouter().execute_fast_path(state.question, FakeToolbox(dispatch), llm, state,
+        RouteDecision(route="fast_sql", reason="测试", confidence=1), max_question_tokens=1500)
+    assert not result.succeeded and result.decision.escalated
+    assert "剩余 Token 不足" in result.decision.escalation_reason
+    assert result.prompt_tokens == 100 and result.completion_tokens == 20
+    assert state.verified_facts[0].source_id == "sql:q1"
+    assert result.steps[-1]["result_summary"]["blocked_by"] == "token_budget"
+
+
+@pytest.mark.parametrize("baseline", ["b1", "b2", "b3"])
+def test_baseline_final_prompts_and_explained_abstention_flags(tmp_path, baseline):
+    """三条对照基线在实际生成请求中约定相同简短答案，并统一识别带说明拒答。"""
+    from scholar_harness.baselines import B1NaiveVectorRAG, B2PureTextToSQL, B3FixedPipelineRAG
+    from scholar_harness.contracts import SQLQueryResult
+    from scholar_harness.retrieval import CRAGRelevanceFilter, ScoredChunk, SearchDocsResult
+
+    hit = ScoredChunk(chunk_id="p#c1", paper_id="p", text="evidence", final_score=0.9)
+    retrieval = SimpleNamespace(
+        search_docs=lambda *args, **kwargs: SearchDocsResult(query="q", mode="hybrid_rerank", hits=[hit]),
+        reranker=SimpleNamespace(score=lambda *args: [0.9]), crag_filter=CRAGRelevanceFilter())
+    runner = SimpleNamespace(inspect_schema=lambda **kwargs: [],
+        query_sql=lambda sql: SQLQueryResult(ok=True, sql=sql, rows=[{"value": 42}]))
+    answer = " [doc:p#c1] unanswerable\n\n缺少证据。"
+    scripts = {"b1": [answer], "b2": ["SELECT 42", answer], "b3": ["query", "SUFFICIENT", answer]}
+    llm = client(tmp_path, [response(text) for text in scripts[baseline]])
+    system = {"b1": B1NaiveVectorRAG(retrieval, llm), "b2": B2PureTextToSQL(runner, llm),
+              "b3": B3FixedPipelineRAG(retrieval, llm)}[baseline]
+    pred = system.predict(EvalQuestion(qid="q", dataset="test", split="dev", question="?", gold_answers=[]))
+    prompt = [step for step in pred.metadata["trace"] if step.get("tool") == "llm"][-1]["messages"][0]["content"]
+    assert "exact number, entity name, or brief phrase" in prompt
+    assert "output only UNANSWERABLE" in prompt and "without filler" in prompt
+    assert pred.is_unanswerable and pred.cost_rmb == 0.0

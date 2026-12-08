@@ -6,6 +6,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from scholar_harness.answers import is_unanswerable_text
 from scholar_harness.contracts import EvalPrediction
 from scholar_harness.harness.state import VerifiedFact
 
@@ -67,7 +68,7 @@ class TurnTrace(BaseModel):
             metadata.update(sql_first_pass_ok=bool(sql_steps[0].result_summary.get("ok")),
                             sql_exec_ok=bool(sql_steps[-1].result_summary.get("ok")))
         return EvalPrediction(qid=self.qid, baseline="b4", provider=client.provider, model=client.model,
-            answer=self.answer, citations=self.citations, is_unanswerable=self.answer.strip() == "UNANSWERABLE",
+            answer=self.answer, citations=self.citations, is_unanswerable=is_unanswerable_text(self.answer),
             retrieved_doc_ids=list(dict.fromkeys(s[4:].split("#")[0] for s in doc_ids)),
             retrieved_chunk_ids=list(dict.fromkeys(s[4:] for s in doc_ids)),
             sql=sql_steps[-1].arguments.get("sql") if sql_steps else None,

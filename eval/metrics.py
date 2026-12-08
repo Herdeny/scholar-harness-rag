@@ -9,6 +9,8 @@ import re
 import string
 from collections import Counter
 
+from scholar_harness.answers import is_unanswerable_text
+
 NUMBER = r"([+-]?(?:\d[\d,]*(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?)\s*(%)?"
 
 
@@ -152,8 +154,11 @@ def summarize(questions, predictions):
     gold_flags, predicted_flags = [], []
     for q, p in pairs:
         golds = ["UNANSWERABLE"] if q.is_unanswerable else q.gold_answers
-        em.append(max((exact_match(p.answer, g) for g in golds), default=0.0))
-        f1.append(max((token_f1(p.answer, g) for g in golds), default=0.0))
+        abstained = is_unanswerable_text(p.answer)
+        em.append(1.0 if q.is_unanswerable and abstained else
+                  max((exact_match(p.answer, g) for g in golds), default=0.0))
+        f1.append(1.0 if q.is_unanswerable and abstained else
+                  max((token_f1(p.answer, g) for g in golds), default=0.0))
         # 排除纯 SQL 系统及 retrieval_eligible=false 的题，避免扭曲 Recall@5。
         if p.baseline != "b2" and q.metadata.get("retrieval_eligible", True):
             if q.gold_chunk_ids:
@@ -164,7 +169,7 @@ def summarize(questions, predictions):
             sql.append(float(p.metadata["sql_exec_ok"]))
             first_sql.append(float(p.metadata["sql_first_pass_ok"]))
         gold_flags.append(q.is_unanswerable)
-        predicted_flags.append(p.is_unanswerable or normalize_answer(p.answer) == "unanswerable")
+        predicted_flags.append(p.is_unanswerable or abstained)
     rows = [p for _, p in pairs]
     # 按错误事件加权，而非先求每题比例再平均；没有错误时自愈率不适用。
     sql_errors = sum(p.metadata.get("sql_error_count", 0) for p in rows)
