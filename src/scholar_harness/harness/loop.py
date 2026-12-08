@@ -7,7 +7,8 @@ from time import perf_counter
 from scholar_harness.contracts import EvalPrediction
 from scholar_harness.harness.hooks import LoopBreaker, pre_tool_hook
 from scholar_harness.harness.state import AgentState, compress_messages, estimate_messages_tokens
-from scholar_harness.harness.subagent import ReadOnlySubagentRunner, bounded_chat, parse_tool_calls
+from scholar_harness.harness.subagent import (
+    ReadOnlySubagentRunner, bounded_chat, parse_tool_arguments, parse_tool_calls)
 from scholar_harness.harness.trace import TurnTrace
 
 EXPLORE_SCHEMA = {"type": "function", "function": {"name": "explore_papers",
@@ -53,8 +54,12 @@ class DynamicHarnessRunner:
         """子轨迹与主消息分离；主轨迹记录子代理耗费，主模型只收到 papers。"""
         if name != "explore_papers":
             return self.toolbox.dispatch(name, arguments), []
-        result = self.subagent.explore_papers(**arguments,
-            token_budget=max(0, self.max_question_tokens - trace.prompt_tokens - trace.completion_tokens))
+        try:
+            result = self.subagent.explore_papers(**arguments,
+                token_budget=max(0, self.max_question_tokens - trace.prompt_tokens - trace.completion_tokens))
+        except TypeError as exc:
+            return {"ok": False, "error_type": "invalid_arguments", "error_message": str(exc),
+                    "diagnostic_hint": "explore_papers 仅接受 sub_question 和 paper_ids 参数。"}, []
         for key in ("prompt_tokens", "completion_tokens", "cost_rmb"):
             setattr(trace, key, getattr(trace, key) + result[key])
         return {"papers": result["papers"]}, result["subagent_traces"]
@@ -138,9 +143,11 @@ class DynamicHarnessRunner:
             messages.append({"role": "assistant", "content": response.content, "tool_calls": calls})
             nudge_hint = None
             for call in calls:
-                name, arguments = call["function"]["name"], json.loads(call["function"]["arguments"])
+                name = call["function"]["name"]
+                arguments, argument_error = parse_tool_arguments(call["function"]["arguments"])
                 step_started = perf_counter()
-                blocked = pre_tool_hook(name, arguments)
+                # 参数先校验，再进入依赖字典的 Hook；错误仍配齐 tool 消息让模型重试。
+                blocked = argument_error or pre_tool_hook(name, arguments)
                 decision = breaker.check(name, arguments, None) if not stop_reason else None
                 subtraces = []
                 if decision and decision["action"] == "force_stop":

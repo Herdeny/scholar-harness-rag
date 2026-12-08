@@ -16,6 +16,7 @@ from scholar_harness.harness.hooks import LoopBreaker, pre_tool_hook
 from scholar_harness.harness.state import AgentState, VerifiedFact, compress_messages, estimate_messages_tokens
 from scholar_harness.harness.trace import StepTrace, TraceLogger, TurnTrace
 from scholar_harness.llm import LLMDiskCache, UnifiedLLMClient
+from scholar_harness.tools import MultiSourceToolbox
 
 
 @pytest.fixture(autouse=True)
@@ -82,6 +83,75 @@ def test_document_source_ids_preserve_real_toolbox_citations(extra, chunk_id, ex
     state.observe("search_docs", {"query": "方法"}, {"hits": [
         {"paper_id": "p1", "chunk_id": chunk_id, "text": "方法", **extra}]})
     assert state.verified_facts[0].source_id == expected
+
+
+@pytest.mark.parametrize("subagent", [False, True])
+@pytest.mark.parametrize("raw_arguments", [
+    '{"query": "x", "result_id": "bad"}', '{"query":', "[]", '"bad"', "null", "1", "true"])
+def test_tool_argument_errors_allow_retry_and_final_answer(tmp_path, subagent, raw_arguments):
+    """主、子循环把真实工具签名错误与坏 JSON 回送模型，修正调用后仍可完成回答。"""
+    requests = []
+    bad_call = call("search_docs", {})
+    bad_call["function"]["arguments"] = raw_arguments
+
+    def handler(**request):
+        requests.append(deepcopy(request))
+        if len(requests) == 1:
+            return response(calls=[bad_call])
+        output = json.loads(request["messages"][-1]["content"])
+        if len(requests) == 2:
+            assert output["ok"] is False and output["error_type"] == "invalid_arguments"
+            assert output["error_message"]
+            return response(calls=[call("grep_docs", {"pattern": "memory"}, "retry")])
+        assert output["hits"][0]["citation"] == "[doc:p1#c1]"
+        return response("分层记忆 [doc:p1#c1]")
+
+    hit = SimpleNamespace(paper_id="p1", chunk_id="p1#c1", section_path="Method", text="分层记忆")
+    box = MultiSourceToolbox(SimpleNamespace(grep_docs=lambda *args, **kwargs: [hit]))
+    llm = client(tmp_path, handler=handler)
+    if subagent:
+        result = ReadOnlySubagentRunner(llm, box).explore_papers("方法", ["p1"])
+        assert result["papers"] == [{"paper_id": "p1", "findings": "分层记忆 [doc:p1#c1]",
+                                    "citations": ["doc:p1#c1"]}]
+        steps = [step for step in result["subagent_traces"][0]["steps"] if step["kind"] == "tool"]
+        assert steps[0]["result"]["error_type"] == "invalid_arguments"
+        assert steps[1]["arguments"] == {"pattern": "memory", "paper_ids": ["p1"]}
+    else:
+        prediction, trace = DynamicHarnessRunner(llm, box).run("方法")
+        assert prediction.answer == "分层记忆 [doc:p1#c1]" and trace.tool_steps == 2
+        assert len(trace.verified_facts) == 1
+        assert next(step for step in trace.steps if step.tool_name == "search_docs").result_summary[
+            "error_type"] == "invalid_arguments"
+    assert len(requests) == 3 and box.seen_chunk_ids == {"p1#c1"}
+
+
+@pytest.mark.parametrize("name,arguments", [
+    ("explore_papers", {"sub_question": "方法", "paper_ids": ["p1"], "result_id": "bad"}),
+    ("explore_papers", {"sub_question": "方法", "paper_ids": ["p1"], "token_budget": 1}),
+    ("explore_papers", {}), ("query_sql", "null"), ("query_sql", "{")])
+def test_invalid_explore_kwargs_and_sql_json_return_feedback(tmp_path, name, arguments):
+    """子代理入口的参数错误不启动探索，SQL 的坏 JSON 不进入白名单 Hook。"""
+    bad_call = call(name, arguments)
+    if isinstance(arguments, str):
+        bad_call["function"]["arguments"] = arguments
+    requests = []
+
+    def handler(**request):
+        requests.append(deepcopy(request))
+        if len(requests) == 1:
+            return response(calls=[bad_call])
+        error = json.loads(request["messages"][-1]["content"])
+        assert error["ok"] is False and error["error_type"] == "invalid_arguments"
+        assert error["error_message"]
+        if name == "explore_papers":
+            assert error["diagnostic_hint"] == "explore_papers 仅接受 sub_question 和 paper_ids 参数。"
+        return response("UNANSWERABLE")
+
+    box = FakeToolbox()
+    prediction, trace = DynamicHarnessRunner(client(tmp_path, handler=handler), box).run("参数纠错")
+    assert prediction.answer == "UNANSWERABLE" and trace.tool_steps == 1
+    assert len(requests) == 2 and box.calls == []
+    assert not any(step.subagent_traces for step in trace.steps)
 
 
 def test_cross_source_native_and_json_fallback_with_eval_contract(tmp_path):

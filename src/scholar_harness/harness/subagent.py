@@ -34,6 +34,17 @@ def parse_tool_calls(response) -> list[dict]:
         "name": block["tool"], "arguments": json.dumps(block["arguments"], ensure_ascii=False)}}]
 
 
+def parse_tool_arguments(raw_arguments):
+    """主、子循环共用参数解析；坏 JSON 或非对象回送错误，空字典供轨迹记录。"""
+    try:
+        arguments = json.loads(raw_arguments)
+        if not isinstance(arguments, dict):
+            raise TypeError("工具参数必须是 JSON 对象。")
+    except (json.JSONDecodeError, TypeError) as exc:
+        return {}, {"ok": False, "error_type": "invalid_arguments", "error_message": str(exc)}
+    return arguments, None
+
+
 def bounded_chat(client, messages, tools, remaining_tokens):
     """为输入和输出预留单题 Token 额度；额度不足时不再请求模型。"""
     # 预算预检与记忆压缩统一按 UTF-8 字节数 / 3 估算，工具定义单独计入。
@@ -86,8 +97,10 @@ class ReadOnlySubagentRunner:
             messages.append({"role": "assistant", "content": response.content, "tool_calls": calls})
             for call in calls:
                 name = call["function"]["name"]
-                arguments = json.loads(call["function"]["arguments"])
-                if name not in DOC_TOOLS or tool_steps >= self.max_steps_per_paper:
+                arguments, argument_error = parse_tool_arguments(call["function"]["arguments"])
+                if argument_error:
+                    result = argument_error
+                elif name not in DOC_TOOLS or tool_steps >= self.max_steps_per_paper:
                     result = {"ok": False, "error_type": "readonly_subagent_limit"}
                 else:
                     # 不信任模型传来的范围：无条件覆盖，单文档工具仅接受单个 paper_id。

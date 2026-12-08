@@ -202,4 +202,9 @@ class MultiSourceToolbox:
         if name not in tools:
             return {"ok": False, "error_type": "unknown_tool", "error_message": f"未知工具：{name}",
                     "diagnostic_hint": "请从 openai_tool_schemas 返回的工具名称中选择。"}
-        return tools[name](**(arguments or {}))
+        # LLM 可能编造参数；回送可重试的诊断，避免中断整个 Harness 循环。
+        try:
+            return tools[name](**({} if arguments is None else arguments))
+        except TypeError as exc:
+            return {"ok": False, "error_type": "invalid_arguments", "error_message": str(exc),
+                    "diagnostic_hint": f"工具 {name} 参数错误，请严格按工具定义传入允许的参数后重试。"}

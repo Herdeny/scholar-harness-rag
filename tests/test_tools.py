@@ -315,6 +315,16 @@ def test_function_schemas_match_dispatch_and_signatures(toolbox):
     assert toolbox.dispatch("__class__")["error_type"] == "unknown_tool"
 
 
+@pytest.mark.parametrize("arguments", [
+    {"query": "x", "result_id": "bad"}, {}, [], ["query"], "query", 1, False])
+def test_dispatch_returns_structured_argument_errors(toolbox, arguments):
+    """模型编造字段、漏必填参数或传入非对象时，只返回诊断，不中断批次。"""
+    result = toolbox.dispatch("search_docs", arguments)
+    assert result["ok"] is False and result["error_type"] == "invalid_arguments"
+    assert result["error_message"] and "search_docs" in result["diagnostic_hint"]
+    assert not toolbox.seen_chunk_ids and not toolbox.seen_sql_refs
+
+
 def test_real_scholar_bench_sqlite_smoke(invoke):
     """共享真实库若已存在，只读验证五表结构及真实记录，不落盘或调用模型。"""
     path = Path("/home/wzh/scholar-harness-rag/data/processed/scholar_bench/scholar_bench.sqlite")
