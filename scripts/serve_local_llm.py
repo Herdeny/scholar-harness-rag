@@ -108,7 +108,12 @@ def create_app(model, tokenizer, *, model_name=MODEL, device="cuda:0"):
                 for call in message["tool_calls"]:
                     args = call["function"].get("arguments", {})
                     if isinstance(args, str):
-                        call["function"]["arguments"] = json.loads(args)
+                        # Harness 参数报错恢复后会保留坏调用，历史参数需兜底为模板要求的对象。
+                        try:
+                            parsed = json.loads(args)
+                        except json.JSONDecodeError:
+                            parsed = {"raw": args}
+                        call["function"]["arguments"] = parsed if isinstance(parsed, dict) else {"raw": args}
         json_mode = (request.get("response_format") or {}).get("type") == "json_object"
         if json_mode:
             messages.insert(0, {"role": "system", "content": "请只输出一个有效 JSON 对象，不要使用 Markdown 代码围栏。"})

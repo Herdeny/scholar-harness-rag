@@ -124,6 +124,25 @@ def test_fastapi_health_models_generation_usage_tools_json_and_lock():
             "response_format": {"type": "json_object"}}).status_code == 422
 
 
+@pytest.mark.parametrize("arguments", ["", "{bad", "[]", "null", '"text"', "42"])
+def test_historical_invalid_tool_arguments_are_normalized_for_template(arguments):
+    """Harness 参数报错恢复后的历史调用仍可生成下一轮，模板始终收到对象。"""
+    tokenizer = TinyTokenizer()
+    history = [{"role": "user", "content": "检索论文"},
+        {"role": "assistant", "content": "", "tool_calls": [
+            {"id": "call-test", "type": "function", "function": {
+                "name": "search_docs", "arguments": arguments}}]},
+        {"role": "tool", "tool_call_id": "call-test",
+         "content": '{"error":"invalid_arguments"}'}]
+    with TestClient(create_app(TinyModel(), tokenizer, device="cpu")) as client:
+        response = client.post("/v1/chat/completions", json={"model": MODEL, "messages": history})
+    assert response.status_code == 200
+    calls = [call for message in tokenizer.messages for call in message.get("tool_calls", [])]
+    assert len(calls) == 1
+    assert all(isinstance(call["function"]["arguments"], dict) for call in calls)
+    assert calls[0]["function"]["arguments"] == {"raw": arguments}
+
+
 def make_question(qid, **fields):
     return EvalQuestion(qid=qid, dataset="scholar_bench", split="dev", question="问题", gold_answers=[], **fields)
 
