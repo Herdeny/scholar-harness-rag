@@ -1,0 +1,1679 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Scholar-Harness-RAG 两级 Trace 可视化回放台</title>
+  <style>
+    :root {
+      --bg: #f5f7fb;
+      --surface: #ffffff;
+      --surface-muted: #f8fafc;
+      --border: #e2e8f0;
+      --border-strong: #cbd5e1;
+      --text: #0f172a;
+      --text-secondary: #475569;
+      --text-muted: #64748b;
+      --indigo: #4f46e5;
+      --indigo-soft: #eef2ff;
+      --emerald: #059669;
+      --emerald-soft: #ecfdf5;
+      --sky: #0284c7;
+      --sky-soft: #f0f9ff;
+      --violet: #7c3aed;
+      --violet-soft: #f5f3ff;
+      --amber: #d97706;
+      --amber-soft: #fffbeb;
+      --rose: #e11d48;
+      --rose-soft: #fff1f2;
+      --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.05);
+      --shadow-md: 0 4px 14px rgba(15, 23, 42, 0.06);
+      --radius: 12px;
+      --radius-sm: 8px;
+      --font-sans: "Inter", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
+      --font-mono: "JetBrains Mono", "Fira Code", "SFMono-Regular", Consolas, monospace;
+    }
+
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: var(--font-sans);
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.55;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    /* 顶部控制栏 */
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 30;
+      background: rgba(255, 255, 255, 0.94);
+      backdrop-filter: blur(10px);
+      border-bottom: 1px solid var(--border);
+      padding: 12px 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .topbar-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      flex-wrap: wrap;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .brand-mark {
+      width: 34px;
+      height: 34px;
+      border-radius: 10px;
+      background: linear-gradient(135deg, #4f46e5, #0284c7);
+      color: #fff;
+      font-weight: 700;
+      font-size: 14px;
+      display: grid;
+      place-items: center;
+      letter-spacing: 0.5px;
+      box-shadow: 0 3px 10px rgba(79, 70, 229, 0.25);
+    }
+    .brand h1 {
+      margin: 0;
+      font-size: 17px;
+      font-weight: 700;
+      letter-spacing: -0.2px;
+    }
+    .brand-sub {
+      font-size: 12px;
+      color: var(--text-muted);
+      margin-left: 4px;
+      font-weight: 400;
+    }
+    .status-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 5px 12px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 600;
+      border: 1px solid var(--border);
+      background: var(--surface-muted);
+      color: var(--text-secondary);
+    }
+    .status-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--sky);
+    }
+    .status-pill.live {
+      background: var(--emerald-soft);
+      border-color: #a7f3d0;
+      color: #065f46;
+    }
+    .status-pill.live .status-dot {
+      background: var(--emerald);
+      box-shadow: 0 0 0 3px rgba(5, 150, 105, 0.18);
+    }
+    .file-controls {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex: 1;
+      max-width: 560px;
+      min-width: 240px;
+    }
+    select, input[type="text"], textarea {
+      font-family: var(--font-sans);
+      font-size: 13px;
+      color: var(--text);
+      background: var(--surface);
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius-sm);
+      padding: 7px 10px;
+      outline: none;
+      transition: border-color 0.15s, box-shadow 0.15s;
+    }
+    select:focus, input[type="text"]:focus, textarea:focus {
+      border-color: var(--indigo);
+      box-shadow: 0 0 0 3px rgba(79, 70, 229, 0.12);
+    }
+    .file-controls select { flex: 1; min-width: 0; font-family: var(--font-mono); font-size: 12px; }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
+      padding: 7px 13px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--border-strong);
+      background: var(--surface);
+      color: var(--text);
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.15s;
+      white-space: nowrap;
+    }
+    .btn:hover:not(:disabled) { background: var(--surface-muted); border-color: #94a3b8; }
+    .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+    .btn-primary {
+      background: var(--indigo);
+      border-color: var(--indigo);
+      color: #fff;
+    }
+    .btn-primary:hover:not(:disabled) { background: #4338ca; border-color: #4338ca; }
+    .btn-sm { padding: 4px 10px; font-size: 12px; }
+
+    /* 筛选胶囊行 */
+    .filter-bar {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .pills {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .pill {
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text-secondary);
+      border-radius: 999px;
+      padding: 4px 12px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.15s;
+    }
+    .pill:hover { border-color: var(--indigo); color: var(--indigo); }
+    .pill.active {
+      background: var(--indigo);
+      border-color: var(--indigo);
+      color: #fff;
+    }
+    .search-input {
+      margin-left: auto;
+      width: 240px;
+      padding: 5px 10px;
+      font-size: 12px;
+    }
+
+    /* 主体双栏工作台 */
+    .workspace {
+      display: grid;
+      grid-template-columns: 370px minmax(0, 1fr);
+      gap: 18px;
+      padding: 18px 20px 32px;
+      max-width: 1680px;
+      margin: 0 auto;
+      align-items: start;
+    }
+    @media (max-width: 1024px) {
+      .workspace { grid-template-columns: 1fr; }
+      .search-input { margin-left: 0; width: 100%; }
+    }
+
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      box-shadow: var(--shadow-sm);
+    }
+    .card-header {
+      padding: 13px 16px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .card-title {
+      font-size: 14px;
+      font-weight: 700;
+      margin: 0;
+      display: flex;
+      align-items: center;
+      gap: 7px;
+    }
+    .card-body { padding: 15px 16px; }
+
+    /* 左侧栏 */
+    .sidebar {
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      position: sticky;
+      top: 112px;
+      max-height: calc(100vh - 130px);
+    }
+    @media (max-width: 1024px) {
+      .sidebar { position: static; max-height: none; }
+    }
+    .ask-hint {
+      font-size: 12px;
+      color: #92400e;
+      background: var(--amber-soft);
+      border: 1px solid #fde68a;
+      border-radius: var(--radius-sm);
+      padding: 8px 10px;
+      margin-bottom: 10px;
+    }
+    .ask-hint code { font-family: var(--font-mono); font-size: 11px; }
+    .ask-textarea {
+      width: 100%;
+      min-height: 76px;
+      resize: vertical;
+      margin-bottom: 10px;
+      line-height: 1.5;
+    }
+    .ask-meta {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 10px;
+    }
+    .ask-meta label { font-size: 12px; color: var(--text-muted); white-space: nowrap; }
+    .ask-meta input { flex: 1; min-width: 0; font-family: var(--font-mono); font-size: 12px; padding: 5px 8px; }
+    .ask-actions {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .ask-status { font-size: 12px; color: var(--text-muted); margin-top: 8px; min-height: 16px; }
+    .ask-status.error { color: var(--rose); }
+
+    /* 轮次列表 */
+    .turn-list-card {
+      display: flex;
+      flex-direction: column;
+      min-height: 220px;
+      overflow: hidden;
+    }
+    .turn-list {
+      overflow-y: auto;
+      max-height: calc(100vh - 430px);
+      padding: 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    @media (max-width: 1024px) { .turn-list { max-height: 360px; } }
+    .turn-item {
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 11px 12px;
+      cursor: pointer;
+      background: var(--surface);
+      transition: all 0.14s;
+    }
+    .turn-item:hover { border-color: #a5b4fc; background: #fafbff; }
+    .turn-item.active {
+      border-color: var(--indigo);
+      background: var(--indigo-soft);
+      box-shadow: 0 0 0 2px rgba(79, 70, 229, 0.12);
+    }
+    .turn-item-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      margin-bottom: 5px;
+    }
+    .qid-label {
+      font-family: var(--font-mono);
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--text);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .turn-q {
+      font-size: 13px;
+      color: var(--text-secondary);
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+      margin-bottom: 7px;
+    }
+    .turn-foot {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 6px;
+      font-size: 11px;
+      color: var(--text-muted);
+    }
+
+    /* 徽章与标签 */
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 600;
+      line-height: 1.4;
+      white-space: nowrap;
+    }
+    .badge-sql { background: var(--emerald-soft); color: #065f46; border: 1px solid #a7f3d0; }
+    .badge-doc { background: var(--sky-soft); color: #075985; border: 1px solid #bae6fd; }
+    .badge-loop { background: var(--violet-soft); color: #5b21b6; border: 1px solid #ddd6fe; }
+    .badge-amber { background: var(--amber-soft); color: #92400e; border: 1px solid #fde68a; }
+    .badge-rose { background: var(--rose-soft); color: #9f1239; border: 1px solid #fecdd3; }
+    .badge-slate { background: #f1f5f9; color: #334155; border: 1px solid #e2e8f0; }
+
+    /* 右侧详情区 */
+    .main-pane {
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+      min-width: 0;
+    }
+    .empty-state {
+      text-align: center;
+      padding: 64px 24px;
+      color: var(--text-muted);
+    }
+    .empty-state h3 { margin: 0 0 8px; color: var(--text); font-size: 16px; }
+
+    /* Turn 级总览 */
+    .question-box {
+      font-size: 16px;
+      font-weight: 600;
+      color: var(--text);
+      margin: 0 0 12px;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .route-banner {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 10px;
+      padding: 10px 13px;
+      border-radius: var(--radius-sm);
+      background: var(--surface-muted);
+      border: 1px solid var(--border);
+      margin-bottom: 14px;
+      font-size: 13px;
+    }
+    .route-banner.escalated {
+      background: var(--amber-soft);
+      border-color: #fcd34d;
+    }
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(135px, 1fr));
+      gap: 10px;
+    }
+    .kpi {
+      background: var(--surface-muted);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 10px 12px;
+    }
+    .kpi-label { font-size: 11px; color: var(--text-muted); margin-bottom: 3px; }
+    .kpi-val { font-size: 16px; font-weight: 700; font-family: var(--font-mono); color: var(--text); }
+    .kpi-sub { font-size: 11px; color: var(--text-muted); margin-top: 2px; }
+
+    /* 回答与引用高亮 */
+    .answer-prose {
+      font-size: 15px;
+      line-height: 1.75;
+      color: var(--text);
+      white-space: pre-wrap;
+      word-break: break-word;
+      padding: 14px 16px;
+      background: #fafbfe;
+      border: 1px solid #e0e7ff;
+      border-radius: var(--radius-sm);
+    }
+    .cite-btn {
+      display: inline-flex;
+      align-items: center;
+      padding: 1px 7px;
+      margin: 0 2px;
+      border-radius: 6px;
+      font-family: var(--font-mono);
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      border: 1px solid transparent;
+      vertical-align: baseline;
+      transition: transform 0.1s, box-shadow 0.15s;
+    }
+    .cite-btn:hover { transform: translateY(-1px); box-shadow: 0 2px 6px rgba(79, 70, 229, 0.2); }
+    .cite-doc { background: var(--indigo-soft); color: #3730a3; border-color: #c7d2fe; }
+    .cite-sql { background: var(--emerald-soft); color: #065f46; border-color: #a7f3d0; }
+    .cite-controlled { background: var(--amber-soft); color: #92400e; border-color: #fde68a; }
+    .cite-btn.selected { box-shadow: 0 0 0 2px var(--indigo); }
+
+    /* 证据检验抽屉 */
+    .evidence-drawer {
+      margin-top: 12px;
+      border: 1px solid #c7d2fe;
+      background: #f8faff;
+      border-radius: var(--radius-sm);
+      padding: 13px 15px;
+    }
+    .evidence-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 8px;
+      flex-wrap: wrap;
+    }
+    .evidence-text {
+      font-size: 13px;
+      line-height: 1.65;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 10px 12px;
+      white-space: pre-wrap;
+      word-break: break-word;
+      max-height: 260px;
+      overflow-y: auto;
+    }
+
+    /* 冲突与拒答卡 */
+    .conflict-card {
+      margin-top: 14px;
+      background: var(--amber-soft);
+      border: 1px solid #f59e0b;
+      border-radius: var(--radius-sm);
+      padding: 13px 15px;
+    }
+    .conflict-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px;
+      margin-top: 8px;
+    }
+    @media (max-width: 720px) { .conflict-grid { grid-template-columns: 1fr; } }
+    .conflict-side {
+      background: var(--surface);
+      border: 1px solid #fde68a;
+      border-radius: 8px;
+      padding: 10px 12px;
+    }
+    .conflict-val {
+      font-family: var(--font-mono);
+      font-size: 18px;
+      font-weight: 700;
+      color: #b45309;
+      margin: 4px 0;
+    }
+    .abstain-card {
+      margin-top: 14px;
+      background: var(--rose-soft);
+      border: 1px solid #fda4af;
+      border-radius: var(--radius-sm);
+      padding: 12px 15px;
+      color: #881337;
+      font-size: 13px;
+    }
+
+    /* Self-RAG 句级核验 */
+    .ver-list {
+      margin-top: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .ver-row {
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 9px 12px;
+      background: var(--surface-muted);
+      font-size: 13px;
+    }
+    .ver-row.supported { border-left: 3px solid var(--emerald); }
+    .ver-row.unsupported { border-left: 3px solid var(--rose); background: #fff8f9; }
+
+    /* Step 时间轴 */
+    .timeline {
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      padding-left: 22px;
+    }
+    .timeline::before {
+      content: "";
+      position: absolute;
+      left: 7px;
+      top: 10px;
+      bottom: 10px;
+      width: 2px;
+      background: var(--border);
+    }
+    .step-card {
+      position: relative;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      background: var(--surface);
+      overflow: hidden;
+    }
+    .step-card::before {
+      content: "";
+      position: absolute;
+      left: -20px;
+      top: 16px;
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background: var(--indigo);
+      border: 2px solid var(--bg);
+    }
+    .step-card.kind-sql::before { background: var(--emerald); }
+    .step-card.kind-subagent::before { background: var(--violet); }
+    .step-card.kind-compression::before { background: var(--sky); }
+    .step-card.kind-hook::before { background: var(--rose); }
+    .step-card.kind-breaker::before { background: var(--amber); }
+    .step-card.kind-llm::before { background: #94a3b8; }
+
+    .step-head {
+      padding: 10px 14px;
+      background: var(--surface-muted);
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .step-title {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 13px;
+      font-weight: 700;
+    }
+    .step-idx {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      padding: 1px 6px;
+      border-radius: 5px;
+      background: var(--text);
+      color: #fff;
+    }
+    .step-meta {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--text-muted);
+    }
+    .step-body { padding: 12px 14px; font-size: 13px; }
+
+    /* 代码块与 SQL 表格 */
+    pre.code {
+      margin: 6px 0;
+      padding: 10px 12px;
+      border-radius: 8px;
+      background: #0f172a;
+      color: #e2e8f0;
+      font-family: var(--font-mono);
+      font-size: 12px;
+      overflow-x: auto;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .table-wrap {
+      overflow-x: auto;
+      margin-top: 8px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 12px;
+      font-family: var(--font-mono);
+    }
+    th, td {
+      text-align: left;
+      padding: 7px 10px;
+      border-bottom: 1px solid var(--border);
+      white-space: nowrap;
+      max-width: 340px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    th { background: #f1f5f9; color: var(--text); font-weight: 700; }
+    tr:last-child td { border-bottom: none; }
+
+    /* Rerank 分数条与命中块 */
+    .hit-card {
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 9px 11px;
+      margin-top: 8px;
+      background: var(--surface-muted);
+    }
+    .hit-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin-bottom: 5px;
+    }
+    .score-bar-wrap {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--text-secondary);
+    }
+    .score-track {
+      width: 86px;
+      height: 7px;
+      border-radius: 999px;
+      background: #e2e8f0;
+      overflow: hidden;
+    }
+    .score-fill {
+      height: 100%;
+      border-radius: 999px;
+      background: linear-gradient(90deg, #0284c7, #4f46e5);
+    }
+    .hit-snippet {
+      font-size: 12.5px;
+      color: var(--text-secondary);
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+
+    /* 折叠面板：CRAG 筛除 / 子代理 / 账本 */
+    details.fold {
+      margin-top: 10px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: var(--surface-muted);
+      padding: 8px 11px;
+    }
+    details.fold.crag {
+      background: var(--amber-soft);
+      border-color: #fcd34d;
+    }
+    details.fold summary {
+      cursor: pointer;
+      font-size: 12.5px;
+      font-weight: 700;
+      color: var(--text);
+      user-select: none;
+    }
+    details.fold.crag summary { color: #92400e; }
+
+    /* SQL 自愈前后对比卡 */
+    .heal-diff {
+      margin-top: 8px;
+      border: 1px solid #6ee7b7;
+      background: var(--emerald-soft);
+      border-radius: 8px;
+      padding: 11px 13px;
+    }
+    .heal-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px;
+      margin-top: 8px;
+    }
+    @media (max-width: 780px) { .heal-grid { grid-template-columns: 1fr; } }
+    .heal-col {
+      background: var(--surface);
+      border-radius: 8px;
+      padding: 10px;
+      border: 1px solid var(--border);
+    }
+    .heal-col.before { border-color: #fda4af; }
+    .heal-col.after { border-color: #6ee7b7; }
+
+    /* Sub-agent 并排论文卡片 */
+    .subagent-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      gap: 10px;
+      margin-top: 8px;
+    }
+    .subagent-card {
+      border: 1px solid #ddd6fe;
+      background: #faf8ff;
+      border-radius: 9px;
+      padding: 11px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    /* 记忆压缩进度对比 */
+    .comp-bar {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      flex-wrap: wrap;
+      padding: 10px 12px;
+      border-radius: 8px;
+      background: var(--sky-soft);
+      border: 1px solid #bae6fd;
+    }
+    .comp-visual {
+      flex: 1;
+      min-width: 180px;
+      height: 12px;
+      border-radius: 999px;
+      background: #dbeafe;
+      overflow: hidden;
+    }
+    .comp-after {
+      height: 100%;
+      background: linear-gradient(90deg, #059669, #0284c7);
+      border-radius: 999px;
+    }
+
+    /* 护栏与熔断告警 */
+    .alert-box {
+      padding: 10px 12px;
+      border-radius: 8px;
+      font-size: 13px;
+      border: 1px solid;
+    }
+    .alert-rose { background: var(--rose-soft); border-color: #fda4af; color: #881337; }
+    .alert-amber { background: var(--amber-soft); border-color: #fcd34d; color: #92400e; }
+
+    .muted { color: var(--text-muted); font-size: 12px; }
+    .mono { font-family: var(--font-mono); }
+    .row-between { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-row">
+      <div class="brand">
+        <div class="brand-mark">SH</div>
+        <div>
+          <h1>Scholar-Harness-RAG 两级 Trace 可视化回放台</h1>
+        </div>
+      </div>
+
+      <div class="file-controls">
+        <select id="fileSelect" aria-label="选择轨迹文件"></select>
+        <button class="btn btn-sm" id="refreshBtn" type="button">刷新</button>
+      </div>
+
+      <div id="statusPill" class="status-pill">
+        <span class="status-dot"></span>
+        <span id="statusText">正在连接服务…</span>
+      </div>
+    </div>
+
+    <div class="filter-bar">
+      <div class="pills" id="routePills">
+        <button class="pill active" data-route="all" type="button">全部</button>
+        <button class="pill" data-route="fast_sql" type="button">fast_sql</button>
+        <button class="pill" data-route="fast_doc" type="button">fast_doc</button>
+        <button class="pill" data-route="harness_loop" type="button">harness_loop</button>
+        <button class="pill" data-route="escalated" type="button">触发升级</button>
+        <button class="pill" data-route="conflict" type="button">存在冲突</button>
+        <button class="pill" data-route="abstained" type="button">触发拒答</button>
+      </div>
+      <input id="searchInput" class="search-input" type="text" placeholder="按 qid / 问题 / 答案关键词筛选…" />
+    </div>
+  </header>
+
+  <main class="workspace">
+    <!-- 左侧面板：实时问答 + 轮次列表 -->
+    <aside class="sidebar">
+      <section class="card">
+        <div class="card-header">
+          <h2 class="card-title">实时多轮问答（B5 Harness）</h2>
+          <span id="sessionTurnsBadge" class="badge badge-slate">0 轮</span>
+        </div>
+        <div class="card-body">
+          <div id="replayModeHint" class="ask-hint" style="display:none;">
+            当前为<strong>纯轨迹回放模式</strong>（零 GPU / 零 API 费用）。如需开启实时问答，请以
+            <code>--provider local_vllm|deepseek_api|mock</code> 启动服务。
+          </div>
+          <div class="ask-meta">
+            <label for="sessionIdInput">会话 ID</label>
+            <input id="sessionIdInput" type="text" value="demo-session" />
+            <button id="resetMemoryBtn" class="btn btn-sm" type="button" title="重置当前会话的工作记忆">重置记忆</button>
+          </div>
+          <textarea id="questionInput" class="ask-textarea" placeholder="输入科研问题或指代追问（如：统计 MMLU 指标最高的模型，再解释其方法原理）…"></textarea>
+          <div class="ask-actions">
+            <span class="muted">支持多轮记忆延续</span>
+            <button id="askBtn" class="btn btn-primary" type="button">发送提问</button>
+          </div>
+          <div id="askStatus" class="ask-status"></div>
+        </div>
+      </section>
+
+      <section class="card turn-list-card">
+        <div class="card-header">
+          <h2 class="card-title">问答轮次列表</h2>
+          <span id="turnCountBadge" class="badge badge-slate">0 条</span>
+        </div>
+        <div id="turnList" class="turn-list">
+          <div class="muted" style="padding:18px;text-align:center;">正在加载轨迹文件…</div>
+        </div>
+      </section>
+    </aside>
+
+    <!-- 右侧主回放区：Turn -> Step 两级视图 -->
+    <section id="mainPane" class="main-pane">
+      <div class="card empty-state">
+        <h3>选择左侧任意轮次以查看两级回放轨迹</h3>
+        <p class="muted">支持完整展示路由分流、升级原因、Rerank 分数、CRAG 筛除块、SQL 自愈对比、只读 Sub-agent 并发取证、记忆压缩及 Self-RAG 句级核验。</p>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    const state = {
+      interactiveReady: false,
+      files: [],
+      currentFileId: "",
+      routeFilter: "all",
+      queryFilter: "",
+      turns: [],
+      selectedIndex: null,
+      detail: null,
+      activeSourceId: null,
+      showLlmSteps: true,
+      pendingResetMemory: false,
+    };
+
+    const $ = (id) => document.getElementById(id);
+
+    function esc(v) {
+      return String(v ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;");
+    }
+
+    function fmtMs(ms) {
+      const n = Number(ms || 0);
+      return n >= 1000 ? `${(n / 1000).toFixed(2)} s` : `${n.toFixed(0)} ms`;
+    }
+
+    function fmtPct(v) {
+      if (v === null || v === undefined || Number.isNaN(Number(v))) return "—";
+      return `${(Number(v) * 100).toFixed(1)}%`;
+    }
+
+    function routeBadge(route) {
+      const map = {
+        fast_sql: ["badge-sql", "fast_sql"],
+        fast_doc: ["badge-doc", "fast_doc"],
+        harness_loop: ["badge-loop", "harness_loop"],
+        fixed_pipeline: ["badge-slate", "fixed_pipeline"],
+      };
+      const [cls, text] = map[route] || ["badge-slate", route || "unknown"];
+      return `<span class="badge ${cls}">${esc(text)}</span>`;
+    }
+
+    function citeClass(sourceId) {
+      if (sourceId.startsWith("sql:")) return "cite-sql";
+      if (sourceId.startsWith("controlled:")) return "cite-controlled";
+      return "cite-doc";
+    }
+
+    // 把回答正文中的 [doc:...]、[sql:...]、[controlled:...] 转为可点击高亮引用徽章
+    function renderCitedText(text) {
+      const re = /\[((?:doc|sql|controlled):[^\]\s]+)\]/g;
+      let out = "";
+      let last = 0;
+      let m;
+      while ((m = re.exec(text || "")) !== null) {
+        out += esc(text.slice(last, m.index));
+        const sid = m[1];
+        const active = state.activeSourceId === sid ? " selected" : "";
+        out += `<button type="button" class="cite-btn ${citeClass(sid)}${active}" data-source-id="${esc(sid)}">[${esc(sid)}]</button>`;
+        last = m.index + m[0].length;
+      }
+      out += esc((text || "").slice(last));
+      return out || '<span class="muted">（空回答）</span>';
+    }
+
+    function renderSqlTable(columns, rows) {
+      if (!rows || !rows.length) {
+        return '<div class="muted" style="margin-top:6px;">查询返回 0 行结果。</div>';
+      }
+      const cols = columns && columns.length ? columns : Object.keys(rows[0] || {});
+      const preview = rows.slice(0, 30);
+      const thead = cols.map((c) => `<th>${esc(c)}</th>`).join("");
+      const tbody = preview.map((r) => `<tr>${cols.map((c) => `<td title="${esc(r[c])}">${esc(r[c])}</td>`).join("")}</tr>`).join("");
+      const extra = rows.length > preview.length ? `<div class="muted" style="padding:6px 10px;">仅展示前 ${preview.length} / ${rows.length} 行</div>` : "";
+      return `<div class="table-wrap"><table><thead><tr>${thead}</tr></thead><tbody>${tbody}</tbody></table>${extra}</div>`;
+    }
+
+    function renderEvidenceDrawer(detail) {
+      const map = detail.evidence_map || {};
+      const keys = Object.keys(map);
+      if (!state.activeSourceId && !keys.length) return "";
+      if (!state.activeSourceId) {
+        return `
+          <div style="margin-top:10px;display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+            <span class="muted">点击回答中的引用徽章或下方来源快速检验原文（共 ${keys.length} 条已观测证据）：</span>
+            ${keys.slice(0, 8).map((sid) => `<button type="button" class="cite-btn ${citeClass(sid)}" data-source-id="${esc(sid)}">[${esc(sid)}]</button>`).join("")}
+          </div>`;
+      }
+      const ev = map[state.activeSourceId];
+      if (!ev) {
+        return `
+          <div class="evidence-drawer">
+            <div class="evidence-head">
+              <strong>来源检验：<span class="mono">[${esc(state.activeSourceId)}]</span></strong>
+              <button class="btn btn-sm" type="button" id="closeEvidenceBtn">收起</button>
+            </div>
+            <div class="alert-box alert-rose">该引用未在本轮工具观测证据表中命中（可能为历史轮次或已被核验器标记的伪引用）。</div>
+          </div>`;
+      }
+      const meta = [];
+      if (ev.paper_id) meta.push(`论文：${ev.paper_id}`);
+      if (ev.section_path) meta.push(`章节：${ev.section_path}`);
+      if (ev.rerank_score !== null && ev.rerank_score !== undefined) meta.push(`Rerank：${Number(ev.rerank_score).toFixed(3)}`);
+      if (ev.row_count !== undefined) meta.push(`返回行数：${ev.row_count}`);
+
+      let contentHtml = "";
+      if (ev.kind === "sql" && Array.isArray(ev.rows)) {
+        contentHtml = (ev.sql ? `<pre class="code">${esc(ev.sql)}</pre>` : "") + renderSqlTable(ev.columns, ev.rows);
+      } else {
+        contentHtml = `<div class="evidence-text">${esc(ev.text || ev.claim || "（无正文内容）")}</div>`;
+      }
+
+      return `
+        <div class="evidence-drawer">
+          <div class="evidence-head">
+            <div>
+              <strong>原始证据检验：</strong>
+              <span class="cite-btn ${citeClass(ev.source_id)}">[${esc(ev.source_id)}]</span>
+              <span class="muted" style="margin-left:6px;">${esc(meta.join(" · "))}</span>
+            </div>
+            <button class="btn btn-sm" type="button" id="closeEvidenceBtn">收起</button>
+          </div>
+          ${contentHtml}
+        </div>`;
+    }
+
+    function renderConflicts(detail) {
+      const ver = detail.verification || {};
+      const items = ver.conflicts || [];
+      const notes = detail.conflict_notes || [];
+      if (!detail.conflict_detected && !items.length && !notes.length) return "";
+      return `
+        <div class="conflict-card">
+          <div class="row-between">
+            <strong style="color:#92400e;">检测到跨源数值冲突（Cross-Source Conflict）</strong>
+            <span class="badge badge-amber">${items.length || notes.length || 1} 处分歧</span>
+          </div>
+          ${items.map((c) => `
+            <div style="margin-top:8px;">
+              <div style="font-size:13px;font-weight:600;color:#78350f;">冲突主题：${esc(c.topic || "同口径指标分歧")}</div>
+              <div class="muted" style="color:#92400e;">${esc(c.description || "")}</div>
+              <div class="conflict-grid">
+                <div class="conflict-side">
+                  <div class="muted">来源 A</div>
+                  <div class="conflict-val">${esc(c.value_a)}</div>
+                  <button type="button" class="cite-btn ${citeClass(c.source_a)}" data-source-id="${esc(c.source_a)}">[${esc(c.source_a)}]</button>
+                </div>
+                <div class="conflict-side">
+                  <div class="muted">来源 B</div>
+                  <div class="conflict-val">${esc(c.value_b)}</div>
+                  <button type="button" class="cite-btn ${citeClass(c.source_b)}" data-source-id="${esc(c.source_b)}">[${esc(c.source_b)}]</button>
+                </div>
+              </div>
+            </div>`).join("")}
+          ${notes.length ? `<ul style="margin:8px 0 0;padding-left:18px;font-size:12.5px;color:#78350f;">${notes.map((n) => `<li>${esc(n)}</li>`).join("")}</ul>` : ""}
+        </div>`;
+    }
+
+    function renderVerification(detail) {
+      const ver = detail.verification;
+      if (!ver) return "";
+      const checks = ver.sentence_checks || [];
+      const invalidCount = checks.reduce((acc, s) => acc + (s.invalid_citations || []).length, 0);
+      if (!checks.length && !ver.unsupported_claims?.length && !ver.triggered_supplemental_check) return "";
+      return `
+        <details class="fold" open>
+          <summary>Self-RAG 句级引用核验（${checks.length} 句 · 精度 ${fmtPct(ver.citation_precision)} · 忠实度 ${fmtPct(ver.sentence_faithfulness)}${invalidCount ? ` · 剔除伪引用 ${invalidCount} 个` : ""}）</summary>
+          <div class="ver-list">
+            ${checks.map((s, i) => `
+              <div class="ver-row ${s.supported ? "supported" : "unsupported"}">
+                <div class="row-between" style="margin-bottom:4px;">
+                  <span class="badge ${s.supported ? "badge-sql" : "badge-rose"}">${s.supported ? "✓ 证据支持" : "✗ 未充分支持"}</span>
+                  <span class="muted">第 ${i + 1} 句</span>
+                </div>
+                <div>${renderCitedText(s.sentence)}</div>
+                ${(s.invalid_citations || []).length ? `<div style="margin-top:5px;"><span class="badge badge-rose">伪引用剔除：${esc(s.invalid_citations.join(", "))}</span></div>` : ""}
+                ${s.issue ? `<div class="muted" style="color:var(--rose);margin-top:4px;">核验说明：${esc(s.issue)}</div>` : ""}
+              </div>`).join("")}
+          </div>
+        </details>`;
+    }
+
+    function renderRetrievalBody(step) {
+      const rs = step.result_summary && typeof step.result_summary === "object" ? step.result_summary : {};
+      const payload = rs.result && typeof rs.result === "object" ? rs.result : rs;
+      const hits = payload.hits || payload.chunks || payload.matches || [];
+      const sections = payload.sections || [];
+      const filtered = step.filtered_out || payload.filtered_out || [];
+      const args = step.arguments || {};
+
+      let html = "";
+      if (Object.keys(args).length) {
+        html += `<div class="muted mono" style="margin-bottom:6px;">入参：${esc(JSON.stringify(args))}</div>`;
+      }
+      if (payload.low_confidence_signal) {
+        html += `<div class="alert-box alert-amber" style="margin-bottom:8px;"><strong>低置信信号：</strong>${esc(payload.rewrite_hint || "命中相关度偏低，建议改写检索词或切换工具。")}</div>`;
+      }
+      if (sections.length) {
+        html += `<div class="table-wrap"><table><thead><tr><th>章节路径</th><th>首块 ID</th><th>块数</th></tr></thead><tbody>` +
+          sections.map((s) => `<tr><td>${esc(s.section_path)}</td><td>${esc(s.first_chunk_id)}</td><td>${esc(s.chunk_count)}</td></tr>`).join("") +
+          `</tbody></table></div>`;
+      }
+      if (hits.length) {
+        html += hits.map((h) => {
+          const sid = (h.source_id || h.citation || (h.chunk_id ? `doc:${h.chunk_id}` : "")).replace(/^\[|\]$/g, "");
+          const score = h.rerank_score ?? h.score;
+          const pct = score !== null && score !== undefined ? Math.max(0, Math.min(100, Number(score) * 100)) : null;
+          return `
+            <div class="hit-card">
+              <div class="hit-top">
+                <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                  ${sid ? `<button type="button" class="cite-btn cite-doc" data-source-id="${esc(sid)}">[${esc(sid)}]</button>` : ""}
+                  <span class="muted">${esc(h.section_path || h.title || h.paper_id || "")}</span>
+                  ${h.relevance_grade ? `<span class="badge badge-slate">${esc(h.relevance_grade)}</span>` : ""}
+                </div>
+                ${pct !== null ? `
+                  <div class="score-bar-wrap">
+                    <span>Rerank ${Number(score).toFixed(3)}</span>
+                    <div class="score-track"><div class="score-fill" style="width:${pct.toFixed(1)}%"></div></div>
+                  </div>` : ""}
+              </div>
+              <div class="hit-snippet">${esc((h.text || h.snippet || "").slice(0, 420))}${(h.text || "").length > 420 ? "…" : ""}</div>
+            </div>`;
+        }).join("");
+      } else if (!sections.length) {
+        html += `<div class="muted">本步无保留命中片段。</div>`;
+      }
+
+      if (filtered.length) {
+        html += `
+          <details class="fold crag">
+            <summary>CRAG 筛除干扰块（${filtered.length} 条）</summary>
+            <div class="table-wrap" style="margin-top:8px;background:#fff;">
+              <table>
+                <thead><tr><th>片段 ID</th><th>章节</th><th>精排分</th><th>剔除原因</th></tr></thead>
+                <tbody>
+                  ${filtered.map((f) => `
+                    <tr>
+                      <td title="${esc(f.chunk_id)}">${esc(f.chunk_id || f.paper_id || "—")}</td>
+                      <td title="${esc(f.section_path)}">${esc(f.section_path || "—")}</td>
+                      <td>${f.score !== undefined && f.score !== null ? Number(f.score).toFixed(4) : "—"}</td>
+                      <td>${esc(f.reason || "below_threshold")}</td>
+                    </tr>`).join("")}
+                </tbody>
+              </table>
+            </div>
+          </details>`;
+      }
+      return html;
+    }
+
+    function renderSqlBody(step) {
+      const rs = step.result_summary && typeof step.result_summary === "object" ? step.result_summary : {};
+      const sql = step.arguments?.sql || rs.sql || "";
+      const sqlRef = (rs.sql_ref || rs.source_id || "").replace(/^\[|\]$/g, "");
+      let html = "";
+
+      if (step.tool_name === "inspect_schema") {
+        const tables = rs.tables || [];
+        html += `<div class="muted" style="margin-bottom:6px;">检视表结构：共 ${tables.length} 张表${step.arguments?.keyword ? `（关键词：${esc(step.arguments.keyword)}）` : ""}</div>`;
+        if (tables.length) {
+          html += `<div class="table-wrap"><table><thead><tr><th>表名</th><th>行数</th><th>字段列表</th></tr></thead><tbody>` +
+            tables.map((t) => `<tr><td>${esc(t.table_name)}</td><td>${esc(t.row_count)}</td><td title="${esc((t.columns || []).map((c) => c.name).join(", "))}">${esc((t.columns || []).map((c) => c.name).join(", "))}</td></tr>`).join("") +
+            `</tbody></table></div>`;
+        }
+        return html;
+      }
+
+      // SQL 自愈前后对比卡片
+      if (step.sql_self_healed) {
+        const beforeObj = step.sql_error?.before || {};
+        const beforeSql = beforeObj.sql || "（前置报错 SQL）";
+        const diag = beforeObj.diagnostic || {};
+        const afterSql = step.sql_error?.after_sql || sql;
+        html += `
+          <div class="heal-diff">
+            <div class="row-between">
+              <strong style="color:#065f46;">SQL 自愈前后对比（报错诊断 → 重写成功）</strong>
+              <span class="badge badge-sql">已自愈</span>
+            </div>
+            <div class="heal-grid">
+              <div class="heal-col before">
+                <div class="badge badge-rose" style="margin-bottom:6px;">报错原 SQL</div>
+                <pre class="code">${esc(beforeSql)}</pre>
+                <div class="muted" style="color:#9f1239;margin-top:4px;">
+                  错误：${esc(diag.error_message || diag.error_type || "执行失败")}
+                  ${diag.diagnostic_hint ? `<br/>诊断建议：${esc(diag.diagnostic_hint)}` : ""}
+                </div>
+              </div>
+              <div class="heal-col after">
+                <div class="badge badge-sql" style="margin-bottom:6px;">重写成功 SQL</div>
+                <pre class="code">${esc(afterSql)}</pre>
+                <div class="muted" style="color:#065f46;margin-top:4px;">返回 ${esc(rs.row_count ?? (rs.rows || []).length)} 行结果 ${sqlRef ? `· [${esc(sqlRef)}]` : ""}</div>
+              </div>
+            </div>
+          </div>`;
+      } else {
+        html += `<div class="row-between">
+          <div>${rs.ok === false ? '<span class="badge badge-rose">执行失败</span>' : '<span class="badge badge-sql">执行成功</span>'}
+            ${sqlRef ? `<button type="button" class="cite-btn cite-sql" data-source-id="${esc(sqlRef)}">[${esc(sqlRef)}]</button>` : ""}
+          </div>
+          ${rs.row_count !== undefined ? `<span class="muted">${esc(rs.row_count)} 行${rs.truncated ? "（已截断）" : ""}</span>` : ""}
+        </div>`;
+        if (sql) html += `<pre class="code">${esc(sql)}</pre>`;
+        if (rs.ok === false || step.sql_error) {
+          const msg = rs.error_message || step.sql_error?.diagnostic?.error_message || rs.error_type || "SQL 执行异常";
+          const hint = rs.diagnostic_hint || step.sql_error?.diagnostic?.diagnostic_hint || "";
+          html += `<div class="alert-box alert-rose" style="margin-top:6px;">
+            <strong>错误诊断：</strong>${esc(msg)}
+            ${hint ? `<div style="margin-top:4px;">自愈提示：${esc(hint)}</div>` : ""}
+          </div>`;
+        }
+      }
+
+      if (rs.ok !== false && Array.isArray(rs.rows)) {
+        html += renderSqlTable(rs.columns, rs.rows);
+      }
+      return html;
+    }
+
+    function renderSubagentBody(step) {
+      const traces = step.subagent_traces || [];
+      const papers = traces.length ? traces : (step.result_summary?.papers || []);
+      const subQ = step.arguments?.sub_question || "";
+      return `
+        ${subQ ? `<div class="muted" style="margin-bottom:6px;">并发子问题：${esc(subQ)}</div>` : ""}
+        <div class="subagent-grid">
+          ${papers.map((p) => `
+            <div class="subagent-card">
+              <div class="row-between">
+                <strong class="mono" style="color:#5b21b6;">${esc(p.paper_id)}</strong>
+                ${p.prompt_tokens !== undefined ? `<span class="muted mono">${esc(p.prompt_tokens)}/${esc(p.completion_tokens || 0)} tok</span>` : ""}
+              </div>
+              <div style="font-size:12.5px;white-space:pre-wrap;">${renderCitedText(p.findings || "（无提纯发现）")}</div>
+              <div style="display:flex;gap:4px;flex-wrap:wrap;">
+                ${(p.citations || []).map((c) => {
+                  const sid = c.replace(/^\[|\]$/g, "");
+                  return `<button type="button" class="cite-btn cite-doc" data-source-id="${esc(sid)}">[${esc(sid)}]</button>`;
+                }).join("")}
+              </div>
+              ${(p.steps || []).length ? `
+                <details class="fold">
+                  <summary>展开子代理内部步骤（${p.steps.length} 步）</summary>
+                  <div style="margin-top:6px;display:flex;flex-direction:column;gap:6px;">
+                    ${p.steps.map((ss, idx) => `
+                      <div style="font-size:12px;border-top:1px dashed var(--border);padding-top:5px;">
+                        <span class="badge badge-slate">#${idx} ${esc(ss.kind)} ${esc(ss.tool_name || "")}</span>
+                        ${ss.arguments ? `<div class="muted mono">${esc(JSON.stringify(ss.arguments))}</div>` : ""}
+                        ${ss.content ? `<div class="muted">${esc(ss.content.slice(0, 220))}</div>` : ""}
+                      </div>`).join("")}
+                  </div>
+                </details>` : ""}
+            </div>`).join("")}
+        </div>`;
+    }
+
+    function renderCompressionBody(step, detail) {
+      const ev = step.compression_event || {};
+      const before = Number(ev.before_tokens || 0);
+      const after = Number(ev.after_tokens || 0);
+      const saved = Number(ev.saved_tokens || Math.max(0, before - after));
+      const ratio = before > 0 ? ((saved / before) * 100).toFixed(1) : "0.0";
+      const remainPct = before > 0 ? Math.max(4, Math.min(100, (after / before) * 100)) : 0;
+      const facts = detail.verified_facts || [];
+      return `
+        <div class="comp-bar">
+          <div>
+            <div style="font-weight:700;color:#075985;">上下文分层压缩完成</div>
+            <div class="mono" style="font-size:12.5px;">${before} Token → ${after} Token（节省 <strong>${saved}</strong> Token / <strong>${ratio}%</strong>，折叠 ${ev.folded_messages ?? 0} 条旧消息）</div>
+          </div>
+          <div class="comp-visual" title="压缩后保留比例"><div class="comp-after" style="width:${remainPct.toFixed(1)}%"></div></div>
+        </div>
+        ${facts.length ? `
+          <details class="fold">
+            <summary>查看结构化工作记忆账本 verified_facts（${facts.length} 条）</summary>
+            <div class="table-wrap" style="margin-top:8px;background:#fff;">
+              <table>
+                <thead><tr><th>来源 ID</th><th>已核实事实摘要</th></tr></thead>
+                <tbody>
+                  ${facts.map((f) => `<tr><td>${esc(f.source_id)}</td><td style="white-space:normal;">${esc(f.claim || f.snippet || "")}</td></tr>`).join("")}
+                </tbody>
+              </table>
+            </div>
+          </details>` : ""}`;
+    }
+
+    function renderStepCard(step, detail) {
+      const kind = step.kind;
+      const tool = step.tool_name || "";
+      let cardKind = "kind-tool";
+      let badgeHtml = `<span class="badge badge-doc">${esc(tool || step.stage || kind)}</span>`;
+      let bodyHtml = "";
+
+      if (kind === "hook_block") {
+        cardKind = "kind-hook";
+        badgeHtml = `<span class="badge badge-rose">护栏拦截 · ${esc(tool)}</span>`;
+        const rs = step.result_summary || {};
+        bodyHtml = `
+          <div class="alert-box alert-rose">
+            <strong>安全白名单拦截：</strong>${esc(rs.error_message || rs.error_type || "非法只读约束操作")}
+            ${rs.diagnostic_hint ? `<div style="margin-top:4px;">提示：${esc(rs.diagnostic_hint)}</div>` : ""}
+          </div>
+          ${step.arguments?.sql ? `<pre class="code">${esc(step.arguments.sql)}</pre>` : ""}`;
+      } else if (kind === "loop_breaker") {
+        cardKind = "kind-breaker";
+        const rs = step.result_summary || {};
+        badgeHtml = `<span class="badge badge-amber">死循环熔断 · ${esc(rs.action || "breaker")}</span>`;
+        bodyHtml = `
+          <div class="alert-box alert-amber">
+            <strong>触发原因：</strong>${esc(rs.reason || "检测到连续重复或无进展工具调用")}
+            ${rs.hint ? `<div style="margin-top:4px;">注入切换策略提示：${esc(rs.hint)}</div>` : ""}
+          </div>`;
+      } else if (kind === "compression") {
+        cardKind = "kind-compression";
+        badgeHtml = `<span class="badge badge-doc">分层记忆压缩</span>`;
+        bodyHtml = renderCompressionBody(step, detail);
+      } else if (kind === "subagent" || tool === "explore_papers") {
+        cardKind = "kind-subagent";
+        badgeHtml = `<span class="badge badge-loop">只读 Sub-agent 并发取证</span>`;
+        bodyHtml = renderSubagentBody(step);
+      } else if (tool === "query_sql" || tool === "inspect_schema") {
+        cardKind = "kind-sql";
+        badgeHtml = `<span class="badge badge-sql">${esc(tool)}</span>` + (step.sql_self_healed ? ' <span class="badge badge-amber">SQL 自愈</span>' : "");
+        bodyHtml = renderSqlBody(step);
+      } else if (["search_docs", "grep_docs", "read_doc_window", "list_paper_sections"].includes(tool) || step.stage === "rerank" || step.stage === "hybrid_retrieve") {
+        cardKind = "kind-tool";
+        badgeHtml = `<span class="badge badge-doc">${esc(tool || step.stage)}</span>`;
+        bodyHtml = renderRetrievalBody(step);
+      } else if (kind === "llm") {
+        cardKind = "kind-llm";
+        badgeHtml = `<span class="badge badge-slate">LLM 推理${step.stage ? ` · ${esc(step.stage)}` : ""}</span>`;
+        const rs = step.result_summary;
+        const text = typeof rs === "string" ? rs : (rs?.content || rs?.answer || "");
+        const calls = typeof rs === "object" && rs ? (rs.tool_calls || []) : [];
+        bodyHtml = `
+          ${text ? `<div class="hit-snippet" style="margin-bottom:${calls.length ? "8px" : "0"};">${esc(text.slice(0, 600))}${text.length > 600 ? "…" : ""}</div>` : ""}
+          ${calls.length ? `<div style="display:flex;gap:6px;flex-wrap:wrap;">${calls.map((c) => `<span class="badge badge-slate mono">调用 ${esc(c.function?.name || c.name || "tool")}(${esc(String(c.function?.arguments || "").slice(0, 90))})</span>`).join("")}</div>` : (!text ? '<span class="muted">（无额外文本输出）</span>' : "")}`;
+      } else {
+        bodyHtml = `<pre class="code">${esc(JSON.stringify(step.result_summary, null, 2).slice(0, 1000))}</pre>`;
+      }
+
+      const tokText = (step.prompt_tokens || step.completion_tokens) ? `${step.prompt_tokens}/${step.completion_tokens} tok` : "";
+      return `
+        <article class="step-card ${cardKind}">
+          <div class="step-head">
+            <div class="step-title">
+              <span class="step-idx">Step ${step.step_index}</span>
+              ${badgeHtml}
+              ${step.stage && kind !== "llm" ? `<span class="muted">阶段：${esc(step.stage)}</span>` : ""}
+            </div>
+            <div class="step-meta">
+              ${tokText ? `<span>${esc(tokText)}</span>` : ""}
+              <span>${fmtMs(step.latency_ms)}</span>
+            </div>
+          </div>
+          <div class="step-body">${bodyHtml}</div>
+        </article>`;
+    }
+
+    function renderDetail() {
+      const pane = $("mainPane");
+      const d = state.detail;
+      if (!d) {
+        pane.innerHTML = `<div class="card empty-state"><h3>暂无选中轮次</h3><p class="muted">请从左侧选择一条轨迹记录，或在实时模式下发起提问。</p></div>`;
+        return;
+      }
+
+      const rd = d.route_decision || {};
+      const routeArrow = d.escalated
+        ? `${routeBadge(d.route)} <strong>→</strong> ${routeBadge(d.final_route)} <span class="badge badge-amber">已触发升级</span>`
+        : `${routeBadge(d.route)} ${d.final_route && d.final_route !== d.route ? `→ ${routeBadge(d.final_route)}` : ""}`;
+
+      const visibleSteps = (d.steps || []).filter((s) => state.showLlmSteps || s.kind !== "llm");
+
+      pane.innerHTML = `
+        <!-- Turn 级指标总览卡 -->
+        <section class="card">
+          <div class="card-header">
+            <h2 class="card-title">
+              Turn 总览
+              <span class="badge badge-slate mono">${esc(d.qid)}</span>
+              ${d.baseline ? `<span class="badge badge-slate">${esc(d.baseline.toUpperCase())}</span>` : ""}
+              ${d.provider ? `<span class="badge badge-slate">${esc(d.provider)}${d.model ? ` / ${esc(d.model)}` : ""}</span>` : ""}
+            </h2>
+            <span class="muted">轮次 #${d.turn_index}</span>
+          </div>
+          <div class="card-body">
+            <p class="question-box">${esc(d.question || "（无问题文本）")}</p>
+            <div class="route-banner ${d.escalated ? "escalated" : ""}">
+              <span class="muted">路由路径：</span>
+              ${routeArrow}
+              ${rd.reason ? `<span class="muted">判定理由：${esc(rd.reason)}</span>` : ""}
+              ${d.escalated && rd.escalation_reason ? `<span style="color:#92400e;font-weight:600;">升级原因：${esc(rd.escalation_reason)}</span>` : ""}
+            </div>
+            <div class="kpi-grid">
+              <div class="kpi">
+                <div class="kpi-label">总耗时</div>
+                <div class="kpi-val">${fmtMs(d.total_latency_ms)}</div>
+                <div class="kpi-sub">工具步数 ${d.tool_steps}</div>
+              </div>
+              <div class="kpi">
+                <div class="kpi-label">Token（输入 / 输出）</div>
+                <div class="kpi-val">${d.prompt_tokens} / ${d.completion_tokens}</div>
+                <div class="kpi-sub">费用 ¥${Number(d.cost_rmb || 0).toFixed(5)}</div>
+              </div>
+              <div class="kpi">
+                <div class="kpi-label">SQL 报错 / 自愈</div>
+                <div class="kpi-val">${d.sql_error_count} / ${d.sql_self_heal_count}</div>
+                <div class="kpi-sub">${d.sql_self_heal_count > 0 ? "成功触发自愈重写" : "无 SQL 自愈"}</div>
+              </div>
+              <div class="kpi">
+                <div class="kpi-label">记忆压缩节省</div>
+                <div class="kpi-val">${d.compression_saved_tokens} tok</div>
+                <div class="kpi-sub">压缩事件 ${d.compression_count} 次</div>
+              </div>
+              <div class="kpi">
+                <div class="kpi-label">引用精度 / 句级忠实度</div>
+                <div class="kpi-val">${fmtPct(d.citation_precision)} / ${fmtPct(d.sentence_faithfulness)}</div>
+                <div class="kpi-sub">引用数 ${(d.citations || []).length}</div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- 最终回答、引用高亮与核验 -->
+        <section class="card">
+          <div class="card-header">
+            <h2 class="card-title">最终回答与句级引用高亮</h2>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;">
+              ${d.conflict_detected ? '<span class="badge badge-amber">跨源冲突</span>' : ""}
+              ${d.abstained ? '<span class="badge badge-rose">校准拒答</span>' : ""}
+            </div>
+          </div>
+          <div class="card-body">
+            <div class="answer-prose">${renderCitedText(d.answer)}</div>
+            ${renderEvidenceDrawer(d)}
+            ${d.abstained ? `
+              <div class="abstain-card">
+                <strong>已触发证据不足校准拒答：</strong>
+                ${esc(d.abstention_reason || "当前观测证据不足以支持可靠结论，系统按护栏拒答。")}
+              </div>` : ""}
+            ${renderConflicts(d)}
+            ${renderVerification(d)}
+          </div>
+        </section>
+
+        <!-- Step 级交互时间轴 -->
+        <section class="card">
+          <div class="card-header">
+            <h2 class="card-title">Step 级交互时间轴（共 ${(d.steps || []).length} 步）</h2>
+            <label style="font-size:12px;color:var(--text-secondary);display:flex;align-items:center;gap:5px;cursor:pointer;">
+              <input id="toggleLlmChk" type="checkbox" ${state.showLlmSteps ? "checked" : ""} />
+              显示 LLM 推理步骤
+            </label>
+          </div>
+          <div class="card-body">
+            ${visibleSteps.length
+              ? `<div class="timeline">${visibleSteps.map((s) => renderStepCard(s, d)).join("")}</div>`
+              : `<div class="muted" style="text-align:center;padding:24px;">当前筛选下暂无步骤记录。</div>`}
+          </div>
+        </section>
+      `;
+
+      const toggleLlm = $("toggleLlmChk");
+      if (toggleLlm) {
+        toggleLlm.addEventListener("change", (e) => {
+          state.showLlmSteps = e.target.checked;
+          renderDetail();
+        });
+      }
+      const closeBtn = $("closeEvidenceBtn");
+      if (closeBtn) {
+        closeBtn.addEventListener("click", () => {
+          state.activeSourceId = null;
+          renderDetail();
+        });
+      }
+    }
+
+    function renderTurnList() {
+      const box = $("turnList");
+      $("turnCountBadge").textContent = `${state.turns.length} 条`;
+      if (!state.turns.length) {
+        box.innerHTML = '<div class="muted" style="padding:20px;text-align:center;">没有匹配的轮次记录。</div>';
+        return;
+      }
+      box.innerHTML = state.turns.map((t) => {
+        const active = state.selectedIndex === t.index ? " active" : "";
+        const routeHtml = t.escalated
+          ? `${routeBadge(t.route)} → ${routeBadge(t.final_route)}`
+          : routeBadge(t.route);
+        return `
+          <div class="turn-item${active}" data-index="${t.index}">
+            <div class="turn-item-top">
+              <span class="qid-label" title="${esc(t.qid)}">${esc(t.qid)}</span>
+              <div>${routeHtml}</div>
+            </div>
+            <div class="turn-q">${esc(t.question || t.answer || "（无问题摘要）")}</div>
+            <div class="turn-foot">
+              <span>${fmtMs(t.total_latency_ms)}</span>
+              <span>· ${t.tool_steps} 步</span>
+              ${t.sql_self_heal_count > 0 ? '<span class="badge badge-sql">自愈</span>' : ""}
+              ${t.conflict_detected ? '<span class="badge badge-amber">冲突</span>' : ""}
+              ${t.abstained ? '<span class="badge badge-rose">拒答</span>' : ""}
+              ${t.compression_count > 0 ? '<span class="badge badge-doc">压缩</span>' : ""}
+            </div>
+          </div>`;
+      }).join("");
+    }
+
+    async function fetchJson(url, opts) {
+      const res = await fetch(url, opts);
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+      return data;
+    }
+
+    async function loadHealth() {
+      const data = await fetchJson("/api/health");
+      state.interactiveReady = !!data.interactive_ready;
+      const pill = $("statusPill");
+      pill.classList.toggle("live", state.interactiveReady);
+      $("statusText").textContent = state.interactiveReady
+        ? `实时问答已就绪 · ${data.trace_files_count} 份轨迹`
+        : `纯轨迹回放模式 · ${data.trace_files_count} 份轨迹`;
+      $("replayModeHint").style.display = state.interactiveReady ? "none" : "block";
+    }
+
+    async function loadFiles(preferredFileId = null) {
+      const data = await fetchJson("/api/traces/files");
+      state.files = data.files || [];
+      const select = $("fileSelect");
+      if (!state.files.length) {
+        select.innerHTML = '<option value="">（未发现轨迹文件）</option>';
+        state.currentFileId = "";
+        state.turns = [];
+        renderTurnList();
+        return;
+      }
+      select.innerHTML = state.files
+        .map((f) => `<option value="${esc(f.file_id)}">${esc(f.label)} (${f.count} 条)</option>`)
+        .join("");
+      const target = preferredFileId && state.files.some((f) => f.file_id === preferredFileId)
+        ? preferredFileId
+        : (state.files.some((f) => f.file_id === state.currentFileId) ? state.currentFileId : state.files[0].file_id);
+      state.currentFileId = target;
+      select.value = target;
+      await loadTurns();
+    }
+
+    async function loadTurns(selectIndex = null) {
+      if (!state.currentFileId) return;
+      const params = new URLSearchParams({
+        file_id: state.currentFileId,
+        route: state.routeFilter,
+        q: state.queryFilter,
+      });
+      const data = await fetchJson(`/api/traces/list?${params.toString()}`);
+      state.turns = data.items || [];
+      renderTurnList();
+      if (state.turns.length) {
+        const idx = selectIndex !== null && state.turns.some((t) => t.index === selectIndex)
+          ? selectIndex
+          : state.turns[0].index;
+        await selectTurn(idx);
+      } else {
+        state.selectedIndex = null;
+        state.detail = null;
+        renderDetail();
+      }
+    }
+
+    async function selectTurn(index) {
+      state.selectedIndex = index;
+      state.activeSourceId = null;
+      renderTurnList();
+      const params = new URLSearchParams({ file_id: state.currentFileId, index: String(index) });
+      state.detail = await fetchJson(`/api/traces/detail?${params.toString()}`);
+      renderDetail();
+    }
+
+    async function submitAsk() {
+      const question = $("questionInput").value.trim();
+      const status = $("askStatus");
+      status.classList.remove("error");
+      if (!question) {
+        status.textContent = "请先输入问题。";
+        status.classList.add("error");
+        return;
+      }
+      const btn = $("askBtn");
+      btn.disabled = true;
+      status.textContent = "正在执行 B5 Harness 多源检索与句级核验…";
+      try {
+        const detail = await fetchJson("/api/ask", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            question,
+            session_id: $("sessionIdInput").value.trim() || "demo-session",
+            reset_memory: state.pendingResetMemory,
+          }),
+        });
+        state.pendingResetMemory = false;
+        state.detail = detail;
+        state.activeSourceId = null;
+        $("sessionTurnsBadge").textContent = `${detail.session_turns || 1} 轮`;
+        $("questionInput").value = "";
+        status.textContent = `已完成回放（耗时 ${fmtMs(detail.total_latency_ms)}）`;
+        renderDetail();
+        await loadHealth();
+        const fileRes = await fetchJson("/api/traces/files");
+        state.files = fileRes.files || [];
+        $("fileSelect").innerHTML = state.files
+          .map((f) => `<option value="${esc(f.file_id)}">${esc(f.label)} (${f.count} 条)</option>`)
+          .join("");
+        if (state.currentFileId) $("fileSelect").value = state.currentFileId;
+      } catch (err) {
+        status.textContent = err.message;
+        status.classList.add("error");
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
+    // 事件绑定
+    $("fileSelect").addEventListener("change", (e) => {
+      state.currentFileId = e.target.value;
+      loadTurns();
+    });
+    $("refreshBtn").addEventListener("click", async () => {
+      await loadHealth();
+      await loadFiles(state.currentFileId);
+    });
+    $("routePills").addEventListener("click", (e) => {
+      const pill = e.target.closest(".pill");
+      if (!pill) return;
+      state.routeFilter = pill.dataset.route;
+      document.querySelectorAll(".pill").forEach((el) => el.classList.toggle("active", el === pill));
+      loadTurns();
+    });
+    let searchTimer = null;
+    $("searchInput").addEventListener("input", (e) => {
+      clearTimeout(searchTimer);
+      searchTimer = setTimeout(() => {
+        state.queryFilter = e.target.value;
+        loadTurns();
+      }, 180);
+    });
+    $("turnList").addEventListener("click", (e) => {
+      const card = e.target.closest(".turn-item");
+      if (card) selectTurn(Number(card.dataset.index));
+    });
+    $("mainPane").addEventListener("click", (e) => {
+      const btn = e.target.closest(".cite-btn");
+      if (!btn || !btn.dataset.sourceId) return;
+      state.activeSourceId = btn.dataset.sourceId;
+      renderDetail();
+      const drawer = document.querySelector(".evidence-drawer");
+      if (drawer) drawer.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    });
+    $("askBtn").addEventListener("click", submitAsk);
+    $("questionInput").addEventListener("keydown", (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key === "Enter") submitAsk();
+    });
+    $("resetMemoryBtn").addEventListener("click", () => {
+      state.pendingResetMemory = true;
+      $("sessionTurnsBadge").textContent = "待重置";
+      $("askStatus").classList.remove("error");
+      $("askStatus").textContent = "已标记：下一次提问将清空该会话的历史工作记忆。";
+    });
+
+    // 启动初始化
+    (async function init() {
+      try {
+        await loadHealth();
+        await loadFiles();
+      } catch (err) {
+        $("statusText").textContent = `连接失败：${err.message}`;
+      }
+    })();
+  </script>
+</body>
+</html>
