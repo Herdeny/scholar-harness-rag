@@ -98,6 +98,7 @@ def test_client_uses_configured_rates_and_openai_cached_token_field(tmp_path):
 
 
 def test_missing_cloud_credentials_fail_without_network(tmp_path, monkeypatch):
+    monkeypatch.setattr("scholar_harness.config.load_dotenv_file", lambda *a, **k: None)
     monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
     with pytest.raises(ValueError, match="API key environment"):
         make_client(tmp_path).chat(MESSAGES)
