@@ -6,8 +6,9 @@ import uuid
 from collections.abc import Callable, Iterable
 from datetime import datetime, timezone
 from typing import Any
+from urllib.parse import urlparse
 
-from openai import APIConnectionError, APIStatusError, OpenAI
+from openai import APIConnectionError, APIStatusError, DefaultHttpxClient, OpenAI
 from pydantic import BaseModel, Field
 from tenacity import Retrying, retry_if_exception, stop_after_attempt, wait_exponential
 
@@ -59,8 +60,12 @@ class UnifiedLLMClient:
         key = os.getenv(settings.get("api_key_env", "DEEPSEEK_API_KEY")) if self.provider == "deepseek_api" else "local-unused"
         if not key:
             raise ValueError("Set the configured API key environment variable before cloud use")
-        return {"api_key": key, "base_url": settings["base_url"],
-                "timeout": self.config.llm.timeout_sec, "max_retries": 0}
+        options = {"api_key": key, "base_url": settings["base_url"],
+                   "timeout": self.config.llm.timeout_sec, "max_retries": 0}
+        # 回环地址必须直连本机，不能让全局 HTTP_PROXY 把本地问题与证据发往代理。
+        if self.provider == "local_vllm" and urlparse(settings["base_url"]).hostname in {"127.0.0.1", "localhost", "::1"}:
+            options["http_client"] = DefaultHttpxClient(trust_env=False)
+        return options
 
     def _request(self, messages: list[dict[str, Any]], *, tools: Any, tool_choice: Any,
                  temperature: float | None, max_tokens: int | None,

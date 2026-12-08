@@ -6,6 +6,7 @@
 import argparse
 import hashlib
 import json
+from contextlib import nullcontext
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -61,10 +62,11 @@ def attach_turn_trace(question, result):
     result.metadata["turn_trace"] = trace.model_dump(mode="json")
 
 
-def run_evaluation(questions, system, output_dir, *, manifest):
+def run_evaluation(questions, system, output_dir, *, manifest, prior_usage=None):
     """跳过已提交 qid，逐题运行并同步落盘；返回当前问题集合的汇总指标。"""
     predictions = prepare_run(output_dir, manifest)
     output_dir = Path(output_dir)
+    prior_usage = prior_usage or {}
     done = {p.qid for p in predictions}
     if len({q.qid for q in questions}) != len(questions):
         raise ValueError("Question IDs must be unique")
@@ -95,7 +97,13 @@ def run_evaluation(questions, system, output_dir, *, manifest):
             append_jsonl(pred_file, result.model_dump())
             predictions.append(result)
             done.add(result.qid)
-            print(f"{result.qid}: committed ({len(done)} total)", flush=True)
+            prompt = prior_usage.get("prompt_tokens", 0) + sum(p.prompt_tokens for p in predictions)
+            completion = prior_usage.get("completion_tokens", 0) + sum(p.completion_tokens for p in predictions)
+            cost = prior_usage.get("cost_rmb", 0) + sum(p.cost_rmb for p in predictions)
+            print(f"[{manifest.get('provider', 'unknown')} | {manifest.get('system', result.baseline)} | "
+                  f"{manifest.get('dataset', question.dataset)} {len(done)}/{len(questions)}] "
+                  f"qid={result.qid} 耗时={result.latency_ms / 1000:.2f}s "
+                  f"累计输入/输出 Token={prompt}/{completion} 累计费用={cost:.6f} RMB", flush=True)
     summary = summarize(questions, predictions)
     (output_dir / "summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
     (output_dir / "summary.md").write_text(markdown_summary(summary), encoding="utf-8")
@@ -121,7 +129,27 @@ def parse_args(argv=None):
     return parser.parse_args(argv)
 
 
-def main(argv=None, *, encoder=None, reranker=None):
+def build_system(args, directory, dataset, config, client, encoder, reranker, toggles):
+    """集中构造基线和语料路径；双后端试跑可在外部串行保护索引初始化。"""
+    if args.system == "b1":
+        encoder = encoder or BGEM3Encoder(config.retrieval.embedding_model, device=config.retrieval.embedding_device)
+        return B1NaiveVectorRAG.from_data(directory, client, encoder=encoder), directory / "flattened_chunks.jsonl"
+    if args.system == "b2":
+        corpus = directory / f"{dataset}.sqlite"
+        runner = ReadOnlySQLiteRunner(corpus, max_rows=config.harness.sql_max_rows,
+                                      timeout_sec=config.harness.sql_timeout_sec)
+        return B2PureTextToSQL(runner, client, table_scope=args.table_scope,
+                              syntax_retry=args.syntax_retry), corpus
+    encoder = encoder or BGEM3Encoder(config.retrieval.embedding_model, device=config.retrieval.embedding_device)
+    reranker = reranker or BGEReranker(config.retrieval.rerank_model, device=config.retrieval.rerank_device)
+    baseline = {"b3": B3FixedPipelineRAG, "b4": B4DynamicHarnessRAG, "b5": B5FullScholarHarness}[args.system]
+    system = baseline.from_data(directory, client, encoder=encoder, reranker=reranker,
+                                **(toggles if args.system == "b5" else {}))
+    return system, directory / ("flattened_chunks.jsonl" if args.system == "b3" else "chunks.jsonl")
+
+
+def main(argv=None, *, encoder=None, reranker=None, question_selector=None, retrieval_device=None,
+         setup_lock=None, prior_usage=None, print_summary=True):
     """创建带磁盘缓存及费用统计的基线，并用数据哈希约束续跑配置。"""
     args = parse_args(argv)
     if args.limit is not None and args.limit < 1:
@@ -138,8 +166,11 @@ def main(argv=None, *, encoder=None, reranker=None):
     directory = args.data_dir / dataset
     source = directory / ("boundary" if args.dataset in BOUNDARY_SPLITS else "") / f"{split}.jsonl"
     questions = [EvalQuestion.model_validate_json(line) for line in source.read_text(encoding="utf-8").splitlines() if line.strip()]
-    questions = questions[:args.limit]
+    questions = (question_selector(questions) if question_selector else questions)[:args.limit]
     config = load_config(args.config)
+    if retrieval_device:
+        config.retrieval.embedding_device = retrieval_device
+        config.retrieval.rerank_device = retrieval_device
     # B3/B4 mock 需要理解固定阶段和工具协议，仍只读取模型可见的输入。
     from eval.m2_mock import m2_response
     from eval.m3_mock import m3_response
@@ -149,25 +180,8 @@ def main(argv=None, *, encoder=None, reranker=None):
                               mock_handler=handler if args.provider == "mock" else None)
     run_id = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
     output = args.output_dir or Path("eval/runs") / f"{run_id}_{args.system}_{args.dataset}"
-    if args.system == "b1":
-        encoder = encoder or BGEM3Encoder(config.retrieval.embedding_model, device=config.retrieval.embedding_device)
-        system = B1NaiveVectorRAG.from_data(directory, client, encoder=encoder)
-        corpus = directory / "flattened_chunks.jsonl"
-    elif args.system == "b2":
-        corpus = directory / f"{dataset}.sqlite"
-        runner = ReadOnlySQLiteRunner(corpus, max_rows=config.harness.sql_max_rows,
-                                      timeout_sec=config.harness.sql_timeout_sec)
-        system = B2PureTextToSQL(runner, client, table_scope=args.table_scope,
-                                 syntax_retry=args.syntax_retry)
-    else:
-        encoder = encoder or BGEM3Encoder(config.retrieval.embedding_model,
-            device=config.retrieval.embedding_device)
-        reranker = reranker or BGEReranker(config.retrieval.rerank_model,
-            device=config.retrieval.rerank_device)
-        baseline = {"b3": B3FixedPipelineRAG, "b4": B4DynamicHarnessRAG, "b5": B5FullScholarHarness}[args.system]
-        system = baseline.from_data(directory, client, encoder=encoder, reranker=reranker,
-                                    **(toggles if args.system == "b5" else {}))
-        corpus = directory / ("flattened_chunks.jsonl" if args.system == "b3" else "chunks.jsonl")
+    with setup_lock if setup_lock is not None else nullcontext():
+        system, corpus = build_system(args, directory, dataset, config, client, encoder, reranker, toggles)
     manifest = {"system": args.system, "dataset": args.dataset, "split": split,
                 "provider": client.provider, "model": client.model,
                 "source_sha256": hashlib.sha256(source.read_bytes()).hexdigest(),
@@ -183,8 +197,12 @@ def main(argv=None, *, encoder=None, reranker=None):
                 "sql_sha256": hashlib.sha256((directory / f"{dataset}.sqlite").read_bytes()).hexdigest()
                     if args.system in {"b4", "b5"} and (directory / f"{dataset}.sqlite").exists() else None,
                 "mock_version": 3}
-    summary = run_evaluation(questions, system, output, manifest=manifest)
-    print(markdown_summary(summary))
+    if question_selector:
+        # 试跑切片进入身份清单，防止更改类别比例后误用旧检查点。
+        manifest["selected_qids"] = [question.qid for question in questions]
+    summary = run_evaluation(questions, system, output, manifest=manifest, prior_usage=prior_usage)
+    if print_summary:
+        print(markdown_summary(summary), flush=True)
     return summary
 
 

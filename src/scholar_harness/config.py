@@ -56,8 +56,25 @@ class ScholarConfig(BaseModel):
     harness: HarnessConfig = HarnessConfig()
 
 
+def load_dotenv_file(path: str | Path = ".env") -> None:
+    """依次读取当前目录和仓库根目录的环境文件；已有环境变量优先，绝不输出密钥。"""
+    for source in dict.fromkeys([Path(path), Path(__file__).resolve().parents[2] / path]):
+        if not source.is_file():
+            continue
+        for line in source.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, value = (part.strip() for part in line.split("=", 1))
+            if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+                value = value[1:-1]
+            if key:
+                os.environ.setdefault(key, value)
+
+
 def load_config(path: str | Path | None = None) -> ScholarConfig:
     """读取可选 YAML 并验证结构；环境变量只覆盖此处列出的端点、模型和设备。"""
+    load_dotenv_file()
     data = {} if path is None else yaml.safe_load(Path(path).read_text()) or {}
     config = ScholarConfig.model_validate(data)
     # 只覆盖明确列出的变量，密钥仍由客户端从环境读取，不写入配置对象。

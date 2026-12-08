@@ -18,6 +18,8 @@ retrieval = ["FlagEmbedding>=1.2", "sentence-transformers>=3", "faiss-cpu>=1.8"]
 data = ["datasets>=2.20", "beautifulsoup4>=4.12", "markdownify>=0.13", "httpx>=0.27"]
 server = ["mcp>=1", "fastapi>=0.112", "uvicorn>=0.30"]
 local = ["vllm>=0.6; sys_platform == 'linux'", "modelscope>=1.17"]
+local-server = ["torch>=2.6", "transformers>=4.57,<5", "accelerate>=1.0",
+                "fastapi>=0.112", "uvicorn>=0.30", "modelscope>=1.17"]
 
 [tool.setuptools]
 package-dir = {"" = "src"}
